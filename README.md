@@ -1,7 +1,22 @@
 # AirGrab — grab a photo in the air, drop it on the laptop
 
-A Huawei-harmonyOS-style party trick, built for a Pixel 6 Pro + this Windows laptop.
+A Huawei-harmonyOS-style party trick, built for a Pixel 6 Pro + a Windows laptop.
 No app install on the phone. Hand tracking runs in the browser (MediaPipe HandLandmarker).
+
+**Live, no install, no server:** <https://hadimustaffa.github.io/airgrab/>
+Open it on the laptop, scan the QR with the phone, grab and drop. That build talks over
+WebRTC (public PeerJS broker) because GitHub Pages cannot run `server.py`.
+
+**Local, offline:** run `start.cmd` and use the LAN relay instead. Same UI, no internet,
+lower latency.
+
+| | hosted (Pages) | local (`server.py`) |
+|---|---|---|
+| transport | WebRTC via `0.peerjs.com` | HTTPS relay on the LAN |
+| needs the laptop server | no | yes |
+| works off your Wi-Fi | yes | no |
+| certificate warning | none (real https) | Advanced → Proceed |
+| firewall rule needed | no | yes |
 
 ```
 phone:  pick a photo -> PINCH it in the air -> walk hand toward the laptop

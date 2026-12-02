@@ -26,6 +26,7 @@
   .pill{margin-left:auto;font-size:12px;font-weight:700;padding:7px 12px;border-radius:999px;
     background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.12);
     backdrop-filter:blur(8px);white-space:nowrap;transition:.25s}
+  .top .pill + .pill{margin-left:8px}
   .pill.on{background:rgba(200,255,46,.16);border-color:rgba(200,255,46,.55);color:var(--lime)}
   .pill.warn{background:rgba(255,120,60,.16);border-color:rgba(255,140,80,.5);color:#ffb488}
   .bottom{position:absolute;left:0;right:0;bottom:0;padding:16px 16px calc(env(safe-area-inset-bottom) + 18px);
@@ -63,6 +64,7 @@
 <div class="hud">
   <div class="top">
     <div class="brand">AIR<i>GRAB</i></div>
+    <div class="pill" id="conn" style="display:none">…</div>
     <div class="pill" id="pill">…</div>
   </div>
 
@@ -76,13 +78,17 @@
 
 <div class="boot" id="boot">MEMUATKAN <b>MODEL TANGAN</b>…</div>
 
-<script src="/vendor/qrcode.min.js"></script>
+<script src="./vendor/qrcode.min.js"></script>
 <script type="module">
-import { FilesetResolver, HandLandmarker } from '/vendor/vision_bundle.mjs';
+import { FilesetResolver, HandLandmarker } from './vendor/vision_bundle.mjs';
 
 /* ---------------------------------------------------------------- setup */
-const IS_LAPTOP = location.pathname.startsWith('/l');
 const Q = new URLSearchParams(location.search);
+const IS_LOCAL_ROUTE = /^\/(p|l)\/?$/.test(location.pathname);
+const ROLE = Q.get('m')
+  || (IS_LOCAL_ROUTE ? (location.pathname.startsWith('/l') ? 'laptop' : 'phone')
+                     : (location.hash.length > 1 ? 'phone' : 'laptop'));
+const IS_LAPTOP = ROLE === 'laptop';
 const NOCAM = Q.has('nocam') || Q.get('cam') === '0';
 document.body.classList.add(IS_LAPTOP ? 'laptop' : 'phone');
 document.title = IS_LAPTOP ? 'AirGrab — laptop' : 'AirGrab — phone';
@@ -142,17 +148,25 @@ function thunk() {
 }
 
 /* ---------------------------------------------------------------- join QR */
-let qrImg = null, phoneURL = '';
+let qrImg = null, phoneURL = '', qrCaption = '', qrHolder = null;
 async function buildQR() {
   try {
-    const info = await (await fetch('/api/info', { cache: 'no-store' })).json();
-    const scheme = info.plain ? 'http' : 'https';
-    phoneURL = `${scheme}://${info.lan}:${info.port}/p`;
-    const holder = document.createElement('div');
-    holder.style.cssText = 'position:fixed;left:-9999px;top:0';
-    document.body.appendChild(holder);
-    new QRCode(holder, { text: phoneURL, width: 512, height: 512, correctLevel: QRCode.CorrectLevel.M });
-    const c = holder.querySelector('canvas');
+    if (MODE === 'peer') {
+      phoneURL = `${location.origin}${location.pathname}?m=p#${T.code}`;
+      qrCaption = 'IMBAS UNTUK BUKA DI TELEFON';
+    } else {
+      const info = await (await fetch('/api/info', { cache: 'no-store' })).json();
+      phoneURL = `${info.plain ? 'http' : 'https'}://${info.lan}:${info.port}/p`;
+      qrCaption = 'IMBAS UNTUK BUKA DI TELEFON  \u00b7  ADVANCED \u2192 PROCEED';
+    }
+    if (!qrHolder) {
+      qrHolder = document.createElement('div');
+      qrHolder.style.cssText = 'position:fixed;left:-9999px;top:0';
+      document.body.appendChild(qrHolder);
+    }
+    qrHolder.innerHTML = '';
+    new QRCode(qrHolder, { text: phoneURL, width: 512, height: 512, correctLevel: QRCode.CorrectLevel.M });
+    const c = qrHolder.querySelector('canvas');
     if (c) qrImg = c;
   } catch (e) { /* offline is fine, no join QR */ }
 }
@@ -161,9 +175,9 @@ async function buildQR() {
 let lm = null, video = null, camOK = false, lastTs = 0, modelReady = false;
 
 async function initModel() {
-  const fileset = await FilesetResolver.forVisionTasks('/vendor/wasm');
+  const fileset = await FilesetResolver.forVisionTasks('./vendor/wasm');
   lm = await HandLandmarker.createFromOptions(fileset, {
-    baseOptions: { modelAssetPath: '/vendor/hand_landmarker.task', delegate: 'GPU' },
+    baseOptions: { modelAssetPath: './vendor/hand_landmarker.task', delegate: 'GPU' },
     runningMode: 'VIDEO',
     numHands: 1,
     minHandDetectionConfidence: 0.45,
@@ -307,6 +321,138 @@ const api = {
   async pending() { return (await fetch('/api/pending', { cache: 'no-store' })).json(); },
 };
 
+/* ---------------------------------------------------------------- transport
+   relay : server.py on the same network (offline, no internet, fastest)
+   peer  : WebRTC through the public PeerJS broker, for the GitHub Pages build
+           (no laptop server, no certificate warning, works across networks)
+*/
+let MODE = 'relay';
+const T = {
+  code: '', peer: null, conn: null,
+  state: { pending: null, released: false, seq: 0 },
+  connected: false,
+};
+const connEl = $('#conn');
+
+function setConn(ok) {
+  T.connected = ok;
+  connEl.style.display = MODE === 'peer' ? '' : 'none';
+  connEl.textContent = ok ? 'TERHUBUNG' : 'MENCARI…';
+  connEl.className = 'pill' + (ok ? ' on' : '');
+}
+function newCode() {
+  const A = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; let out = '';
+  for (let i = 0; i < 4; i++) out += A[Math.floor(Math.random() * A.length)];
+  return out;
+}
+function loadPeerJS() {
+  return new Promise((res, rej) => {
+    if (window.Peer) return res();
+    const sc = document.createElement('script');
+    sc.src = './vendor/peerjs.min.js';
+    sc.onload = () => res(); sc.onerror = () => rej(new Error('peerjs failed to load'));
+    document.head.appendChild(sc);
+  });
+}
+function pushState() {
+  const c = T.conn;
+  if (!c || !c.open) return;
+  c.send({ t: 'state', pending: !!T.state.pending, released: !!T.state.released,
+           seq: T.state.seq, id: (T.state.pending && T.state.pending.id) || 0 });
+}
+async function startPeerHost() {
+  MODE = 'peer';
+  await loadPeerJS();
+  T.code = (location.hash || '').replace('#', '').toUpperCase().slice(0, 4) || newCode();
+  const peer = new Peer('airgrab-' + T.code, { debug: 0 });
+  T.peer = peer;
+  peer.on('open', () => { setConn(false); buildQR(); });
+  peer.on('connection', c => {
+    T.conn = c;
+    c.on('open', () => { setConn(true); pushState(); });
+    c.on('data', d => {
+      if (d.t === 'grab') {
+        T.state.seq++; T.state.released = false;
+        T.state.pending = { id: T.state.seq, img: d.img, t: Date.now(), src: 'phone' };
+        pushState();
+      } else if (d.t === 'release') { T.state.released = true; pushState(); }
+      else if (d.t === 'cancel') { T.state.pending = null; T.state.released = false; pushState(); }
+    });
+    c.on('close', () => setConn(false));
+    c.on('error', () => setConn(false));
+  });
+  peer.on('error', e => {
+    if (e && (e.type === 'unavailable-id' || e.type === 'invalid-id')) {
+      T.code = newCode(); startPeerHost();
+    } else setConn(false);
+  });
+  peer.on('disconnected', () => { try { peer.reconnect(); } catch (e) {} });
+}
+async function joinPeer(code) {
+  MODE = 'peer'; T.code = code;
+  await loadPeerJS();
+  if (!code) { setConn(false); return; }
+  const peer = new Peer(null, { debug: 0 });
+  T.peer = peer;
+  peer.on('open', () => {
+    const c = peer.connect('airgrab-' + code, { reliable: true });
+    T.conn = c;
+    c.on('open', () => setConn(true));
+    c.on('data', d => {
+      if (d.t !== 'state') return;
+      T.state.seq = d.seq || 0;
+      T.state.released = !!d.released;
+      T.state.pending = !!d.pending;
+      if (d.pending && d.id) P.myId = d.id;
+    });
+    c.on('close', () => setConn(false));
+    c.on('error', () => setConn(false));
+  });
+  peer.on('error', () => setConn(false));
+  peer.on('disconnected', () => { try { peer.reconnect(); } catch (e) {} });
+}
+
+/* same shape as the relay api, so the two state machines below are transport-blind */
+const NET = {
+  async grab(img) {
+    if (MODE === 'relay') return api.grab(img);
+    T.conn && T.conn.open && T.conn.send({ t: 'grab', img });
+    return { ok: true, id: 0 };
+  },
+  async release() {
+    if (MODE === 'relay') return api.release();
+    T.conn && T.conn.open && T.conn.send({ t: 'release' });
+    return { ok: true };
+  },
+  async cancel() {
+    if (MODE === 'relay') return api.cancel();
+    T.conn && T.conn.open && T.conn.send({ t: 'cancel' });
+    return { ok: true };
+  },
+  async drop(where) {
+    if (MODE === 'relay') return api.drop(where);
+    T.state.pending = null; T.state.released = false; pushState();
+    return { ok: true };
+  },
+  async pending() {
+    if (MODE === 'relay') return api.pending();
+    return { pending: T.state.pending || null, released: T.state.released, seq: T.state.seq };
+  },
+};
+
+async function initTransport() {
+  if (Q.get('peer') === '1') {          /* force peer mode for testing */
+    if (IS_LAPTOP) await startPeerHost(); else await joinPeer((location.hash || '').replace('#', '').toUpperCase());
+    return;
+  }
+  try {
+    const r = await fetch('/api/info', { cache: 'no-store' });
+    if (r.ok) { MODE = 'relay'; return; }
+  } catch (e) {}
+  if (IS_LAPTOP) await startPeerHost();
+  else await joinPeer((location.hash || '').replace('#', '').toUpperCase());
+}
+
 /* ================================================================ PHONE */
 const P = {
   state: 'empty',      // empty | ready | carrying | thrown | delivered
@@ -361,14 +507,14 @@ async function grabNow() {
   phoneUI();
   whoosh();
   const small = await downscale(imgURL);
-  const r = await api.grab(small);
+  const r = await NET.grab(small);
   P.myId = r.id || 0;
 }
 
 async function throwNow() {
   if (P.state !== 'carrying') return;
   P.state = 'thrown'; phoneUI(); whoosh();
-  await api.release();
+  await NET.release();
   setTimeout(() => { if (P.state === 'thrown') { pollDone(); } }, 400);
   pollDone();
 }
@@ -377,8 +523,8 @@ let pollTimer = null;
 async function pollDone() {
   clearTimeout(pollTimer);
   try {
-    const s = await api.pending();
-    if (P.state === 'thrown' && !s.pending && s.seq >= P.myId) {
+    const s = await NET.pending();
+    if (P.state === 'thrown' && !s.pending && P.myId > 0 && s.seq >= P.myId) {
       P.state = 'delivered'; phoneUI(); burst(W / 2, H / 2, 60);
       setTimeout(() => { if (P.state === 'delivered') { P.state = 'ready'; phoneUI(); } }, 2600);
       return;
@@ -506,7 +652,7 @@ function clearDesk() { L.desk = []; L.anim = null; }
 
 async function laptopPoll() {
   try {
-    const s = await api.pending();
+    const s = await NET.pending();
     if (s.pending && s.pending.id !== L.id) {
       L.id = s.pending.id;
       if (await setPhotoDual(s.pending.img)) {
@@ -543,7 +689,7 @@ async function doDrop(x, y, where) {
   L.anim = { img: limg, x, y, tx, ty, w, h, t0: performance.now(), dur: 520, where };
   L.state = 'done'; laptopUI();
   thunk(); burst(x ?? W / 2, y ?? H / 2, 90);
-  await api.drop(where);
+  await NET.drop(where);
   setTimeout(() => {
     L.desk.push({ img: limg, x: tx, y: ty, w, h, born: performance.now() });
     if (L.desk.length > 8) L.desk.shift();
@@ -590,9 +736,9 @@ function laptopFrame(c, hand, now) {
     ctx.restore();
     ctx.save();
     ctx.fillStyle = 'rgba(255,255,255,.55)'; ctx.font = '700 12px system-ui'; ctx.textAlign = 'center';
-    ctx.fillText('IMBAS UNTUK BUKA DI TELEFON  ·  ADVANCED → PROCEED', W / 2, qy + q + 46);
-    ctx.fillStyle = 'rgba(200,255,46,.8)'; ctx.font = '700 13px ui-monospace,monospace';
-    ctx.fillText(phoneURL, W / 2, qy + q + 70);
+    ctx.fillText(qrCaption || 'IMBAS UNTUK BUKA DI TELEFON', W / 2, qy + q + 46);
+    ctx.fillStyle = 'rgba(200,255,46,.85)'; ctx.font = '700 13px ui-monospace,monospace';
+    ctx.fillText(MODE === 'peer' ? `KOD ${T.code}  ·  ${phoneURL}` : phoneURL, W / 2, qy + q + 70);
     ctx.restore();
   }
 
@@ -725,12 +871,22 @@ requestAnimationFrame(loop);
 /* ---------------------------------------------------------------- boot */
 (async () => {
   try {
+    const tp = initTransport().catch(e => { console.warn('transport:', e); });
     await initModel();
     boot.innerHTML = 'MEMULAKAN <b>KAMERA</b>…';
     if (!NOCAM) { try { await initCam(); } catch (e) { camOK = false; } }
-    setInterval(() => {}, 1000);
-    if (IS_LAPTOP) { document.body.classList.toggle('nochat', !camOK); laptopUI(); laptopPoll(); buildQR(); }
-    else { phoneUI(); }
+    await tp;
+    if (IS_LAPTOP) {
+      document.body.classList.toggle('nochat', !camOK);
+      laptopUI(); laptopPoll();
+      if (T.code || MODE === 'relay') buildQR();
+    } else {
+      phoneUI();
+      if (MODE === 'peer' && !T.code) {
+        pill.textContent = 'TIADA KOD'; pill.className = 'pill warn';
+        hintEl.innerHTML = 'Buka melalui <b>QR kod</b> yang tertera pada skrin laptop.';
+      }
+    }
     boot.classList.add('gone');
     if (P.state !== 'empty') phoneUI();
   } catch (e) {
@@ -742,7 +898,8 @@ requestAnimationFrame(loop);
 /* ---------------------------------------------------------------- debug hooks (used by tests) */
 window.__airgrab = {
   state: () => ({ mode: IS_LAPTOP ? 'laptop' : 'phone', camOK, modelReady,
-                  phone: P.state, laptop: L.state, desk: L.desk.length, parts: parts.length }),
+                  phone: P.state, laptop: L.state, desk: L.desk.length, parts: parts.length,
+                  transport: MODE, code: T.code, connected: T.connected }),
   setPhoto: async (url) => { await setPhoto(url); P.state = 'ready'; phoneUI(); },
   grab: async () => { await grabNow(); },
   throwIt: async () => { await throwNow(); },
@@ -751,9 +908,9 @@ window.__airgrab = {
   clear: clearDesk,
   /* run the classifier on a still image, to sanity-check the fist/palm test */
   readPhoto: async (url) => {
-    const fs = await FilesetResolver.forVisionTasks('/vendor/wasm');
+    const fs = await FilesetResolver.forVisionTasks('./vendor/wasm');
     const l2 = await HandLandmarker.createFromOptions(fs, {
-      baseOptions: { modelAssetPath: '/vendor/hand_landmarker.task', delegate: 'CPU' },
+      baseOptions: { modelAssetPath: './vendor/hand_landmarker.task', delegate: 'CPU' },
       runningMode: 'IMAGE', numHands: 1,
     });
     const im = new Image(); im.crossOrigin = 'anonymous';
