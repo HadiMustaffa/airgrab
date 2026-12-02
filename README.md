@@ -14,9 +14,25 @@ lower latency.
 |---|---|---|
 | transport | WebRTC via `0.peerjs.com` | HTTPS relay on the LAN |
 | needs the laptop server | no | yes |
-| works off your Wi-Fi | yes | no |
+| works off your Wi-Fi | usually, via STUN hole-punch (see below) | no |
 | certificate warning | none (real https) | Advanced → Proceed |
 | firewall rule needed | no | yes |
+
+### Cross-network reality check
+
+Hosted mode is **STUN-only**. PeerJS's bundled TURN servers
+(`eu-0.turn.peerjs.com`, `us-0.turn.peerjs.com`) no longer resolve in DNS at all, and the
+commonly used free `openrelay.metered.ca` resolves to `192.0.2.1` (a documentation blackhole).
+Verified: a relay-only ICE gather produces zero candidates, while `host` + `srflx` gather fine.
+
+Practical effect: phone on mobile data + laptop on normal home Wi-Fi usually connects, because
+one side is directly reachable. Two symmetric/CGNAT sides (office, hotel, some carriers) will
+fail with no relay fallback. If the connection sits at "MENCARI LAPTOP" for more than ~15 s,
+that is what happened.
+
+Options if that bites: add a real TURN (Cloudflare Calls, 1 TB/month free, needs an account), or
+skip WebRTC entirely and expose the local relay through a tunnel
+(`cloudflared tunnel --url http://localhost:8080`) so both devices meet on a public https URL.
 
 ```
 phone:  pick a photo -> PINCH it in the air -> walk hand toward the laptop
