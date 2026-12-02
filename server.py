@@ -18,7 +18,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.join(HERE, "web")
+ROOT = os.path.join(HERE, "docs")
 PORT = int(os.environ.get("AIRGRAB_PORT", "8443"))
 MAX_BATCH = 5
 HTTP_PORT = int(os.environ.get("AIRGRAB_HTTP_PORT", "8080"))

@@ -114,8 +114,8 @@ hand open → reliably tracked.
 | file | what |
 |---|---|
 | `server.py` | HTTPS relay + static server (8443, plain-HTTP redirect on 8080) |
-| `web/index.html` | both pages in one file, `/p` = phone, `/l` = laptop |
-| `web/vendor/` | MediaPipe wasm + hand_landmarker.task + qrcode.min.js (~20 MB) |
+| `docs/index.html` | both pages in one file, `/p` = phone, `/l` = laptop |
+| `docs/vendor/` | MediaPipe wasm + hand_landmarker.task + qrcode.min.js (~20 MB) |
 | `cert.pem` / `key.pem` | self-signed cert with SAN for the LAN IP |
 | `allow-firewall.cmd` | one-time firewall rules (run as admin) |
 | `start.cmd` | normal launcher |
