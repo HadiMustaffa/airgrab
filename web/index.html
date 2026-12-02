@@ -874,7 +874,12 @@ requestAnimationFrame(loop);
     const tp = initTransport().catch(e => { console.warn('transport:', e); });
     await initModel();
     boot.innerHTML = 'MEMULAKAN <b>KAMERA</b>…';
-    if (!NOCAM) { try { await initCam(); } catch (e) { camOK = false; } }
+    /* never let a slow or unanswered camera prompt hold the page hostage:
+       give it 4 s, then carry on without it (it still attaches if it arrives) */
+    if (!NOCAM) {
+      try { await Promise.race([initCam(), new Promise(r => setTimeout(r, 4000))]); }
+      catch (e) { camOK = false; }
+    }
     await tp;
     if (IS_LAPTOP) {
       document.body.classList.toggle('nochat', !camOK);
@@ -889,6 +894,13 @@ requestAnimationFrame(loop);
     }
     boot.classList.add('gone');
     if (P.state !== 'empty') phoneUI();
+    /* if the camera shows up late, refresh the wording that depends on it */
+    const camWatch = setInterval(() => {
+      if (!camOK) return;
+      clearInterval(camWatch);
+      document.body.classList.toggle('nochat', false);
+      if (IS_LAPTOP) laptopUI();
+    }, 500);
   } catch (e) {
     boot.innerHTML = 'GAGAL MUATKAN MODEL<br><span style="color:#ff8f6b">' + (e && e.message) + '</span>';
     console.error(e);
