@@ -89,6 +89,9 @@ const ROLE = Q.get('m')
   || (IS_LOCAL_ROUTE ? (location.pathname.startsWith('/l') ? 'laptop' : 'phone')
                      : (location.hash.length > 1 ? 'phone' : 'laptop'));
 const IS_LAPTOP = ROLE === 'laptop';
+const IS_IOS = /iPhone|iPad|iPod/.test(navigator.userAgent)
+  || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const DIAG = Q.has('diag');
 const NOCAM = Q.has('nocam') || Q.get('cam') === '0';
 document.body.classList.add(IS_LAPTOP ? 'laptop' : 'phone');
 document.title = IS_LAPTOP ? 'AirGrab — laptop' : 'AirGrab — phone';
@@ -102,7 +105,7 @@ const pill = $('#pill'), hintEl = $('#hint'), rowEl = $('#row'), boot = $('#boot
 
 let W = 0, H = 0, DPR = 1;
 function fit() {
-  DPR = Math.min(devicePixelRatio || 1, 2);
+  DPR = Math.min(devicePixelRatio || 1, IS_IOS ? 1.5 : 2);
   W = innerWidth; H = innerHeight;
   cvs.width = W * DPR; cvs.height = H * DPR;
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
@@ -176,27 +179,53 @@ let lm = null, video = null, camOK = false, lastTs = 0, modelReady = false;
 
 async function initModel() {
   const fileset = await FilesetResolver.forVisionTasks('./vendor/wasm');
-  lm = await HandLandmarker.createFromOptions(fileset, {
-    baseOptions: { modelAssetPath: './vendor/hand_landmarker.task', delegate: 'GPU' },
+  const opts = delegate => ({
+    baseOptions: { modelAssetPath: './vendor/hand_landmarker.task', delegate },
     runningMode: 'VIDEO',
     numHands: 1,
-    minHandDetectionConfidence: 0.45,
-    minHandPresenceConfidence: 0.45,
-    minTrackingConfidence: 0.45,
+    minHandDetectionConfidence: 0.4,
+    minHandPresenceConfidence: 0.4,
+    minTrackingConfidence: 0.4,
   });
+  try {
+    lm = await HandLandmarker.createFromOptions(fileset, opts('GPU'));
+  } catch (e) {
+    lm = await HandLandmarker.createFromOptions(fileset, opts('CPU'));
+  }
   modelReady = true;
 }
 
 async function initCam() {
   video = document.createElement('video');
   video.playsInline = true; video.muted = true; video.autoplay = true;
-  const st = await navigator.mediaDevices.getUserMedia({
-    video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } },
-    audio: false,
-  });
+  video.setAttribute('playsinline', '');
+  video.setAttribute('webkit-playsinline', '');
+  /* iOS Safari will not decode a video element that is not in the document:
+     it stalls and then delivers bursts of frames, which reads as "blipping".
+     Keep it attached, 2px and near-invisible instead of detached. */
+  video.style.cssText = 'position:fixed;left:0;top:0;width:2px;height:2px;opacity:.01;' +
+                        'pointer-events:none;z-index:-1';
+  document.body.appendChild(video);
+
+  /* iPhone front camera at 720p costs frames; 640x480 tracks better and feels faster */
+  const want = IS_IOS
+    ? { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }
+    : { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } };
+  const st = await navigator.mediaDevices.getUserMedia({ video: want, audio: false });
   video.srcObject = st;
-  await video.play();
+  await video.play().catch(() => {});
   camOK = true;
+
+  /* iOS pauses the stream on backgrounding and can stall it after a while */
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && video && video.paused) video.play().catch(() => {});
+  });
+  let lastT = -1, stuck = 0;
+  setInterval(() => {
+    if (!video || video.readyState < 2) return;
+    if (video.currentTime === lastT) { if (++stuck >= 3) { video.play().catch(() => {}); stuck = 0; } }
+    else { lastT = video.currentTime; stuck = 0; }
+  }, 700);
 }
 
 /* finger extension test, scale-invariant */
@@ -230,6 +259,16 @@ function cover(vw, vh) {
 function toScreen(p, c) {
   return { x: c.dx + (1 - p.x) * c.dw, y: c.dy + p.y * c.dh };
 }
+
+/* smoothed pinch ratio: raw landmarks jitter by +-0.1 frame to frame, and a single
+   frame above the threshold used to cancel a grab that was already in progress */
+let PINCH = 0;
+function smoothPinch(v) {
+  PINCH = PINCH ? PINCH + (v - PINCH) * 0.35 : v;
+  return PINCH;
+}
+/* hysteresis: start a grab under 0.45, only call it open again above 0.62 */
+const GRAB_ON = 0.45, OPEN_OFF = 0.62;
 
 /* smoothed hand position */
 let sx = 0, sy = 0, have = false;
@@ -541,16 +580,21 @@ function phoneFrame(c, hand, now) {
     P.hand = hand;
     const p = toScreen(hand.palm, c);
     P.pos = smoothHand(p);
-    if (hand.grab) { if (!P.fistSince) P.fistSince = now; } else P.fistSince = 0;
-    if (hand.isOpen) { if (!P.openSince) P.openSince = now; } else P.openSince = 0;
-    P.lostSince = 0;
+    const pv = smoothPinch(hand.pinch);
+    const grabbing = pv < GRAB_ON || hand.open === 0;
+    const opening = hand.open >= 3 && pv > OPEN_OFF;
+    if (grabbing) { if (!P.fistSince) P.fistSince = now; } else P.fistSince = 0;
+    if (opening) { if (!P.openSince) P.openSince = now; } else P.openSince = 0;
+    P.seenAt = now; P.lostSince = 0;
   } else {
-    P.hand = null; P.fistSince = 0; P.openSince = 0;
+    P.hand = null;
+    /* 160 ms of grace: a dropped frame must not cancel a gesture in progress */
+    if (now - (P.seenAt || 0) > 160) { P.fistSince = 0; P.openSince = 0; }
     if (!P.lostSince) P.lostSince = now;
   }
 
-  if (P.state === 'ready' && P.fistSince && now - P.fistSince > 240) grabNow();
-  if (P.state === 'carrying' && P.openSince && now - P.openSince > 200) throwNow();
+  if (P.state === 'ready' && P.fistSince && now - P.fistSince > 200) grabNow();
+  if (P.state === 'carrying' && P.openSince && now - P.openSince > 140) throwNow();
   /* carrying the photo out of the phone's view = you're walking it to the laptop */
   if (P.state === 'carrying' && P.lostSince && now - P.lostSince > 800) throwNow();
 
@@ -704,17 +748,24 @@ function laptopFrame(c, hand, now) {
     const p = toScreen(hand.palm, c);
     L.pos = smoothHand(p);
     L.have = true;
-    if (hand.isOpen) {
+    L.seenAt = now;
+    const pv = smoothPinch(hand.pinch);
+    if (hand.open >= 3 && pv > OPEN_OFF) {
       if (!L.openSince) L.openSince = now;
-      if (L.state === 'armed' && now - L.openSince > 160) doDrop(L.pos.x, L.pos.y, 'palm');
+      if (L.state === 'armed' && now - L.openSince > 120) doDrop(L.pos.x, L.pos.y, 'palm');
     } else L.openSince = 0;
   } else {
-    L.have = false; L.openSince = 0;
+    L.have = false;
+    if (now - (L.seenAt || 0) > 160) L.openSince = 0;
   }
 
-  /* fallback: phone released but no palm seen for 2.2s */
-  if (L.state === 'armed' && L.releasedAt && now - L.releasedAt > 2200 && now - L.armedAt > 800) {
-    doDrop(W / 2, H * 0.46, !camOK ? 'nocam' : 'centre');
+  /* fallback, but never yank the photo away while a hand is actually in view
+     (that was the "it landed centre-screen while I was still walking over" bug) */
+  if (L.state === 'armed' && L.releasedAt && now - L.armedAt > 800) {
+    const waited = now - L.releasedAt;
+    if ((!L.have && waited > 3000) || waited > 12000) {
+      doDrop(W / 2, H * 0.46, !camOK ? 'nocam' : 'centre');
+    }
   }
 
   /* ---- draw ---- */
@@ -837,9 +888,11 @@ function roundImg(g, im, x, y, w, h, r) {
 
 /* ---------------------------------------------------------------- main loop */
 let lastNow = 0, lastDetect = 0;
+let frames = 0, dets = 0, found = 0, fps = 0, detFps = 0, foundPct = 0, fpsT = 0;
 function loop() {
   requestAnimationFrame(loop);
   const now = performance.now();
+  frames++;
   const live = !!(modelReady && video && video.readyState >= 2);
   const c = live ? cover(video.videoWidth, video.videoHeight)
                  : { dx: 0, dy: 0, dw: W, dh: H };
@@ -850,10 +903,33 @@ function loop() {
     try {
       const ts = Math.max(Math.round(now), lastTs + 1); lastTs = ts;
       const res = lm.detectForVideo(video, ts);
-      if (res.landmarks && res.landmarks.length) hand = readHand(res.landmarks[0]);
+      dets++;
+      if (res.landmarks && res.landmarks.length) { hand = readHand(res.landmarks[0]); found++; }
     } catch (e) { /* swallow transient wasm errors */ }
   }
   if (IS_LAPTOP) laptopFrame(c, hand, now); else phoneFrame(c, hand, now);
+
+  if (!fpsT) fpsT = now;
+  if (now - fpsT > 1000) {
+    fps = Math.round(frames * 1000 / (now - fpsT));
+    detFps = Math.round(dets * 1000 / (now - fpsT));
+    foundPct = dets ? Math.round(found * 100 / dets) : 0;
+    frames = dets = found = 0; fpsT = now;
+  }
+  if (DIAG) {
+    ctx.save();
+    ctx.fillStyle = 'rgba(0,0,0,.55)'; ctx.fillRect(0, 0, 210, 96);
+    ctx.fillStyle = '#c8ff2e'; ctx.font = '600 11px ui-monospace,monospace'; ctx.textAlign = 'left';
+    const vw = video ? video.videoWidth : 0, vh = video ? video.videoHeight : 0;
+    const lines = [
+      `video ${vw}x${vh}  dpr ${DPR}`,
+      `raf ${fps}fps   detect ${detFps}fps`,
+      `hand found ${foundPct}%`,
+      `pinch ${PINCH.toFixed(2)}  ${IS_IOS ? 'iOS' : 'other'}`,
+    ];
+    lines.forEach((l, i) => ctx.fillText(l, 8, 16 + i * 18));
+    ctx.restore();
+  }
 
   /* no camera: dim everything and say so, but keep the app usable */
   if (!live) {
@@ -911,13 +987,29 @@ requestAnimationFrame(loop);
 window.__airgrab = {
   state: () => ({ mode: IS_LAPTOP ? 'laptop' : 'phone', camOK, modelReady,
                   phone: P.state, laptop: L.state, desk: L.desk.length, parts: parts.length,
-                  transport: MODE, code: T.code, connected: T.connected }),
+                  transport: MODE, code: T.code, connected: T.connected,
+                  fps, detFps, foundPct, pinch: +PINCH.toFixed(2) }),
   setPhoto: async (url) => { await setPhoto(url); P.state = 'ready'; phoneUI(); },
   grab: async () => { await grabNow(); },
   throwIt: async () => { await throwNow(); },
   palm: (x, y) => { L.state = 'armed'; L.pos = { x, y }; L.have = true; L.openSince = performance.now() - 400; doDrop(x, y, 'palm'); },
   dropCentre: () => { L.state = 'armed'; doDrop(W / 2, H * 0.46, 'centre'); },
   clear: clearDesk,
+  /* exercise the real camera path with a synthetic stream (no device needed) */
+  debugCam: async () => {
+    const c = document.createElement('canvas'); c.width = 640; c.height = 480;
+    const g = c.getContext('2d'); let t = 0;
+    (function draw() {
+      t++; g.fillStyle = `hsl(${t % 360},60%,45%)`; g.fillRect(0, 0, 640, 480);
+      g.fillStyle = '#000'; g.fillRect((t * 3) % 560, 180, 70, 120);
+      requestAnimationFrame(draw);
+    })();
+    const st = c.captureStream(30);
+    const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getUserMedia = async () => st;
+    try { await initCam(); } finally { navigator.mediaDevices.getUserMedia = real; }
+    return { camOK, w: video.videoWidth, h: video.videoHeight, inDom: document.body.contains(video) };
+  },
   /* run the classifier on a still image, to sanity-check the fist/palm test */
   readPhoto: async (url) => {
     const fs = await FilesetResolver.forVisionTasks('./vendor/wasm');
