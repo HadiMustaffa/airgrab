@@ -509,7 +509,7 @@ function phoneUI() {
     $('#pick').onclick = pickPhoto;
   } else if (P.state === 'ready') {
     pill.textContent = 'SIAP'; pill.className = 'pill on';
-    hintEl.innerHTML = '<b>Cubit</b> gambar dengan ibu jari + telunjuk untuk mengangkatnya.';
+    hintEl.innerHTML = '<b>Cubit</b> gambar dengan ibu jari + telunjuk, atau <b>ketik</b> gambar untuk mengangkatnya.';
     rowEl.innerHTML = '<button class="ghost" id="pick">TUKAR GAMBAR</button>';
     $('#pick').onclick = pickPhoto;
   } else if (P.state === 'carrying') {
@@ -664,6 +664,14 @@ function phoneFrame(c, hand, now) {
   }
   stepParts(dt); drawParts(ctx);
 }
+
+/* tap fallback: if the hand tracker is unhappy, tapping does the same job.
+   pointerdown on the stage = grab the photo, or throw it once carried. */
+cvs.addEventListener('pointerdown', () => {
+  if (IS_LAPTOP) return;
+  if (P.state === 'ready') grabNow();
+  else if (P.state === 'carrying') throwNow();
+});
 
 /* ================================================================ LAPTOP */
 const L = {
