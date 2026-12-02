@@ -337,7 +337,7 @@ const connEl = $('#conn');
 function setConn(ok) {
   T.connected = ok;
   connEl.style.display = MODE === 'peer' ? '' : 'none';
-  connEl.textContent = ok ? 'TERHUBUNG' : 'MENCARI…';
+  connEl.textContent = ok ? 'TERHUBUNG' : (IS_LAPTOP ? 'TIADA TELEFON' : 'MENCARI LAPTOP');
   connEl.className = 'pill' + (ok ? ' on' : '');
 }
 function newCode() {
@@ -862,7 +862,7 @@ function loop() {
     ctx.fillStyle = 'rgba(255,255,255,.34)';
     ctx.font = '700 11px system-ui'; ctx.textAlign = 'center';
     ctx.letterSpacing = '2px';
-    ctx.fillText(NOCAM ? 'MODE TANPA KAMERA' : 'MENCARI KAMERA…', W / 2, 26);
+    ctx.fillText(NOCAM ? 'MODE TANPA KAMERA' : 'KAMERA TIDAK AKTIF', W / 2, 26);
     ctx.restore();
   }
 }
