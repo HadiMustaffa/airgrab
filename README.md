@@ -64,12 +64,21 @@ Ctrl+C in that window to stop.
 
 ## On stage
 
-1. Phone: **PILIH GAMBAR** → pick any photo from the gallery.
+1. Phone: **PILIH GAMBAR** → pick up to **5** photos at once (adding more appends until the cap).
+   They show as a fanned stack; one gesture sends the whole handful.
 2. Hold your **thumb and index finger together** in front of the front camera, over
    the photo. A ring + progress arc appears — it lifts.
 3. Carry your hand toward the laptop — the photo follows your hand on the phone screen.
 4. **Open your palm** at the laptop camera. Ring pulses, photo drops where your palm is,
    confetti + thud. The phone confirms **SAMPAI ✓**.
+
+### Batches
+
+Up to 5 photos per throw. `MAX_PICK = 5` on the phone, the relay caps at the same number, and the
+laptop drops the whole batch at the palm point with 110 ms between cards before the grid re-flows.
+Batches over 2 photos are downscaled to a 1200 px long edge at q0.82 (single photos stay 1400/0.86)
+so five images still cross a mobile connection quickly. The throw waits for the upload to finish
+before sending the release, otherwise the release could overtake the images on the relay.
 
 ### Release paths (all three work)
 

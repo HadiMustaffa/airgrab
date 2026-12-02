@@ -20,6 +20,7 @@ from urllib.parse import urlparse
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, "web")
 PORT = int(os.environ.get("AIRGRAB_PORT", "8443"))
+MAX_BATCH = 5
 HTTP_PORT = int(os.environ.get("AIRGRAB_HTTP_PORT", "8080"))
 CERT = os.path.join(HERE, "cert.pem")
 KEY = os.path.join(HERE, "key.pem")
@@ -113,20 +114,27 @@ class Handler(SimpleHTTPRequestHandler):
         path = urlparse(self.path).path
         data = self._body()
         if path == "/api/grab":
-            img = data.get("img") or ""
-            if not img.startswith("data:image"):
+            imgs = data.get("imgs")
+            if isinstance(imgs, str):
+                imgs = [imgs]
+            if not imgs and data.get("img"):
+                imgs = [data["img"]]
+            imgs = [x for x in (imgs or []) if isinstance(x, str) and x.startswith("data:image")]
+            imgs = imgs[:MAX_BATCH]
+            if not imgs:
                 return self._json({"ok": False, "err": "no image"}, 400)
             with LOCK:
                 STATE["seq"] += 1
                 STATE["released"] = False
                 STATE["pending"] = {
                     "id": STATE["seq"],
-                    "img": img,
+                    "imgs": imgs,
                     "t": time.time(),
                     "src": data.get("src") or "phone",
                 }
-                _event("grab", id=STATE["seq"])
-            log("grab #%s (%.0f KB)" % (STATE["seq"], len(img) / 1024))
+                _event("grab", id=STATE["seq"], n=len(imgs))
+            log("grab #%s (%d images, %.0f KB)" % (
+                STATE["seq"], len(imgs), sum(len(x) for x in imgs) / 1024))
             return self._json({"ok": True, "id": STATE["seq"]})
 
         if path == "/api/release":

@@ -328,16 +328,34 @@ function drawParts(g) {
 }
 
 /* ---------------------------------------------------------------- photo store */
-let img = null, imgURL = null, imgW = 0, imgH = 0;
-function setPhoto(url) {
+const MAX_PICK = 5;
+let photos = [];            /* [{img, url, w, h}] - the selection, oldest first */
+
+function loadImage(url) {
   return new Promise(res => {
     const im = new Image();
-    im.onload = () => { img = im; imgW = im.naturalWidth; imgH = im.naturalHeight; imgURL = url; res(true); };
-    im.onerror = () => res(false);
+    im.onload = () => res({ img: im, url, w: im.naturalWidth, h: im.naturalHeight });
+    im.onerror = () => res(null);
     im.src = url;
   });
 }
-function downscale(url, max = 1400) {
+async function addPhotos(urls, replace = false) {
+  if (replace) photos = [];
+  const room = MAX_PICK - photos.length;
+  const take = urls.slice(0, Math.max(0, room));
+  const loaded = (await Promise.all(take.map(loadImage))).filter(Boolean);
+  photos.push(...loaded);
+  P.state = photos.length ? 'ready' : 'empty';
+  phoneUI();
+  return { added: loaded.length, dropped: urls.length - take.length };
+}
+function clearPhotos() {
+  photos.forEach(p => { if (p.url && p.url.startsWith('blob:')) URL.revokeObjectURL(p.url); });
+  photos = []; P.state = 'empty'; phoneUI();
+}
+/* kept for the debug hooks / tests */
+async function setPhoto(url) { await addPhotos([url], true); return photos.length > 0; }
+function downscale(url, max = 1400, q = 0.86) {
   return new Promise(res => {
     const im = new Image();
     im.onload = () => {
@@ -345,7 +363,7 @@ function downscale(url, max = 1400) {
       const c = document.createElement('canvas');
       c.width = Math.round(im.naturalWidth * s); c.height = Math.round(im.naturalHeight * s);
       c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
-      res(c.toDataURL('image/jpeg', 0.86));
+      res(c.toDataURL('image/jpeg', q));
     };
     im.onerror = () => res(url);
     im.src = url;
@@ -354,7 +372,7 @@ function downscale(url, max = 1400) {
 
 /* ---------------------------------------------------------------- API */
 const api = {
-  async grab(img) { return (await fetch('/api/grab', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ img }) })).json(); },
+  async grab(imgs) { return (await fetch('/api/grab', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ imgs }) })).json(); },
   async release() { return (await fetch('/api/release', { method: 'POST' })).json(); },
   async cancel() { return (await fetch('/api/cancel', { method: 'POST' })).json(); },
   async drop(where) { return (await fetch('/api/drop', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ where }) })).json(); },
@@ -413,7 +431,8 @@ async function startPeerHost() {
     c.on('data', d => {
       if (d.t === 'grab') {
         T.state.seq++; T.state.released = false;
-        T.state.pending = { id: T.state.seq, img: d.img, t: Date.now(), src: 'phone' };
+        const imgs = d.imgs || (d.img ? [d.img] : []);
+        T.state.pending = { id: T.state.seq, imgs, t: Date.now(), src: 'phone' };
         pushState();
       } else if (d.t === 'release') { T.state.released = true; pushState(); }
       else if (d.t === 'cancel') { T.state.pending = null; T.state.released = false; pushState(); }
@@ -454,9 +473,9 @@ async function joinPeer(code) {
 
 /* same shape as the relay api, so the two state machines below are transport-blind */
 const NET = {
-  async grab(img) {
-    if (MODE === 'relay') return api.grab(img);
-    T.conn && T.conn.open && T.conn.send({ t: 'grab', img });
+  async grab(imgs) {
+    if (MODE === 'relay') return api.grab(imgs);
+    T.conn && T.conn.open && T.conn.send({ t: 'grab', imgs });
     return { ok: true, id: 0 };
   },
   async release() {
@@ -503,19 +522,23 @@ const P = {
 };
 
 function phoneUI() {
-  if (P.state === 'empty') {
+  const n = photos.length;
+  if (P.state === 'empty' || !n) {
     pill.textContent = 'TIADA GAMBAR'; pill.className = 'pill';
-    hintEl.innerHTML = 'Pilih satu gambar, kemudian <b>cubit</b> di udara untuk ambil.';
+    hintEl.innerHTML = 'Pilih sehingga <b>5 gambar</b>, kemudian <b>cubit</b> atau <b>ketik</b> untuk angkat semuanya.';
     rowEl.innerHTML = '<button id="pick">PILIH GAMBAR</button>';
     $('#pick').onclick = pickPhoto;
   } else if (P.state === 'ready') {
-    pill.textContent = 'SIAP'; pill.className = 'pill on';
-    hintEl.innerHTML = '<b>Cubit</b> gambar dengan ibu jari + telunjuk, atau <b>ketik</b> gambar untuk mengangkatnya.';
-    rowEl.innerHTML = '<button class="ghost" id="pick">TUKAR GAMBAR</button>';
-    $('#pick').onclick = pickPhoto;
+    pill.textContent = n + ' / 5 GAMBAR'; pill.className = 'pill on';
+    hintEl.innerHTML = '<b>Cubit</b> atau <b>ketik</b> untuk angkat ' + n + ' gambar sekali gus.';
+    rowEl.innerHTML =
+      (n < MAX_PICK ? '<button class="ghost" id="pick">TAMBAH GAMBAR</button>' : '') +
+      '<button class="ghost" id="clr">KOSONGKAN</button>';
+    if (n < MAX_PICK) $('#pick').onclick = pickPhoto;
+    $('#clr').onclick = clearPhotos;
   } else if (P.state === 'carrying') {
-    pill.textContent = 'MEMBAWA'; pill.className = 'pill on';
-    hintEl.innerHTML = 'Bawa ke arah laptop, kemudian <b>buka tapak tangan</b> untuk melepaskannya.';
+    pill.textContent = 'MEMBAWA ' + n; pill.className = 'pill on';
+    hintEl.innerHTML = 'Bawa ke arah laptop, kemudian <b>buka tapak tangan</b> untuk melepaskan ' + n + ' gambar.';
     rowEl.innerHTML = '';
   } else if (P.state === 'thrown') {
     pill.textContent = 'DIHANTAR…'; pill.className = 'pill';
@@ -523,37 +546,50 @@ function phoneUI() {
     rowEl.innerHTML = '';
   } else if (P.state === 'delivered') {
     pill.textContent = 'SAMPAI ✓'; pill.className = 'pill on';
-    hintEl.innerHTML = 'Gambar sudah berada di laptop. Ulang bila-bila masa.';
+    hintEl.innerHTML = n + ' gambar sudah berada di laptop.';
+    rowEl.innerHTML = '<button class="ghost" id="clr">MULA SEMULA</button>';
+    $('#clr').onclick = clearPhotos;
   }
 }
 
 async function pickPhoto() {
   const inp = document.createElement('input');
   inp.type = 'file'; inp.accept = 'image/*';
+  inp.multiple = true;
   inp.style.cssText = 'position:fixed;left:-9999px';
   inp.onchange = async () => {
-    const f = inp.files && inp.files[0]; inp.remove(); if (!f) return;
-    const url = URL.createObjectURL(f);
-    if (await setPhoto(url)) { P.state = 'ready'; phoneUI(); }
+    const files = Array.from(inp.files || []); inp.remove();
+    if (!files.length) return;
+    const urls = files.map(f => URL.createObjectURL(f));
+    const { dropped } = await addPhotos(urls);
+    if (dropped) {
+      pill.textContent = 'MAKSIMUM 5'; pill.className = 'pill warn';
+      setTimeout(phoneUI, 1600);
+    }
   };
   document.body.appendChild(inp);   /* Android pickers want it attached */
   inp.click();
 }
 
 async function grabNow() {
-  if (!img) return;
-  if (!have) P.pos = { x: W / 2, y: H * 0.44 };   /* no hand yet - start at the photo */
+  if (!photos.length || P.state === 'carrying') return;
+  if (!have) P.pos = { x: W / 2, y: H * 0.44 };   /* no hand yet - start at the photos */
   P.state = 'carrying';
   phoneUI();
   whoosh();
-  const small = await downscale(imgURL);
-  const r = await NET.grab(small);
-  P.myId = r.id || 0;
+  /* a batch gets a smaller long edge so five photos still move fast on mobile data */
+  const maxSide = photos.length > 2 ? 1200 : 1400;
+  const q = photos.length > 2 ? 0.82 : 0.86;
+  P.grabPromise = Promise.all(photos.map(ph => downscale(ph.url, maxSide, q)))
+    .then(list => NET.grab(list))
+    .then(r => { P.myId = (r && r.id) || 0; })
+    .catch(() => {});
 }
 
 async function throwNow() {
   if (P.state !== 'carrying') return;
   P.state = 'thrown'; phoneUI(); whoosh();
+  try { await P.grabPromise; } catch (e) {}   /* release must not overtake the upload */
   await NET.release();
   setTimeout(() => { if (P.state === 'thrown') { pollDone(); } }, 400);
   pollDone();
@@ -571,6 +607,24 @@ async function pollDone() {
     }
   } catch {}
   pollTimer = setTimeout(pollDone, 500);
+}
+
+/* a fanned stack: the "handful of photos" you are carrying */
+function drawFan(list, cx, cy, baseW, spread, rot, alpha, pulse) {
+  const n = list.length;
+  list.forEach((ph, i) => {
+    const o = i - (n - 1) / 2;
+    const sc = Math.min(baseW / ph.w, baseW / ph.h);
+    const w = ph.w * sc, h = ph.h * sc;
+    ctx.save();
+    ctx.translate(cx + o * spread, cy + Math.abs(o) * 4);
+    ctx.rotate(o * rot);
+    ctx.globalAlpha = alpha;
+    ctx.shadowColor = pulse ? 'rgba(200,255,46,' + (0.28 + 0.35 * pulse) + ')' : 'rgba(200,255,46,.7)';
+    ctx.shadowBlur = pulse ? 32 + 20 * pulse : 34;
+    roundImg(ctx, ph.img, -w / 2, -h / 2, w, h, 14);
+    ctx.restore();
+  });
 }
 
 function phoneFrame(c, hand, now) {
@@ -604,43 +658,34 @@ function phoneFrame(c, hand, now) {
   drawVideoBg(ctx, c, 0.35, true);
   drawGrid(ctx, 0.05);
 
-  /* the photos */
-  if (img) {
+  /* the selection, drawn as a fanned stack of cards */
+  if (photos.length) {
+    const n = photos.length;
     if (P.state === 'empty' || P.state === 'ready' || P.state === 'delivered') {
-      const maxW = Math.min(W * 0.66, 520), maxH = H * 0.5;
-      const s = Math.min(maxW / imgW, maxH / imgH);
-      const w = imgW * s, h = imgH * s;
-      const cx = W / 2, cy = H * 0.44;
       const pulse = P.state === 'ready' ? 0.5 + 0.5 * Math.sin(now / 420) : 0;
+      const baseW = Math.min(W * 0.58, 430);
+      const spread = Math.min(26, W * 0.045);
+      const fanW = baseW + spread * (n - 1);
       ctx.save();
-      ctx.shadowColor = 'rgba(200,255,46,' + (0.25 + 0.3 * pulse) + ')';
-      ctx.shadowBlur = 40 + 25 * pulse;
-      roundImg(ctx, img, cx - w / 2, cy - h / 2, w, h, 18);
-      ctx.restore();
-      ctx.save();
-      ctx.strokeStyle = 'rgba(200,255,46,' + (0.25 + 0.35 * pulse) + ')';
+      ctx.strokeStyle = 'rgba(200,255,46,' + (0.22 + 0.3 * pulse) + ')';
       ctx.lineWidth = 1.5; ctx.setLineDash([7, 7]); ctx.lineDashOffset = -now / 40;
-      roundRect(ctx, cx - w / 2 - 10, cy - h / 2 - 10, w + 20, h + 20, 24); ctx.stroke();
+      roundRect(ctx, W / 2 - fanW / 2, H * 0.44 - baseW / 2 - 14,
+                fanW, baseW + 28, 26);
+      ctx.stroke();
       ctx.restore();
-      if (P.state === 'delivered') { /* handled by burst */ }
+      drawFan(photos, W / 2, H * 0.44, baseW, spread, 0.05, 1, pulse);
     }
     if (P.state === 'carrying' || P.state === 'thrown') {
       const { x, y } = P.pos;
-      const target = Math.min(W, H) * 0.52;
-      const s = Math.min(target / imgW, target / imgH);
-      const w = imgW * s, h = imgH * s;
-      const wob = Math.sin(now / 260) * 0.035;
-      ctx.save();
-      ctx.translate(x, y); ctx.rotate(wob);
-      ctx.shadowColor = 'rgba(200,255,46,.85)'; ctx.shadowBlur = 46;
-      roundImg(ctx, img, -w / 2, -h / 2, w, h, 16);
-      ctx.restore();
+      const baseW = Math.min(W, H) * 0.34;
+      const spread = Math.min(20, W * 0.035);
+      drawFan(photos, x, y, baseW, spread, 0.06, 1, 0);
       /* grip ring */
       ctx.save();
       ctx.strokeStyle = P.state === 'thrown' ? 'rgba(57,224,255,.75)' : 'rgba(200,255,46,.85)';
       ctx.lineWidth = 2.5;
       const rr = 26 + 6 * Math.sin(now / 180);
-      ctx.beginPath(); ctx.arc(x, y + h * 0.34, rr, 0, 7); ctx.stroke();
+      ctx.beginPath(); ctx.arc(x, y + baseW * 0.42, rr, 0, 7); ctx.stroke();
       ctx.restore();
     }
   }
@@ -694,7 +739,8 @@ function laptopUI() {
     $('#rc').onclick = clearDesk;
   } else if (L.state === 'armed') {
     pill.textContent = 'TANGKAP!'; pill.className = 'pill on';
-    hintEl.innerHTML = 'Ada gambar dalam perjalanan. <b>Buka tapak tangan</b> di depan kamera — gambar akan jatuh di situ.';
+    hintEl.innerHTML = (L.count > 1 ? L.count + ' gambar' : 'Ada gambar') +
+      ' dalam perjalanan. <b>Buka tapak tangan</b> di depan kamera, semuanya akan jatuh di situ.';
   } else if (L.state === 'done') {
     pill.textContent = 'DITERIMA ✓'; pill.className = 'pill on';
     hintEl.innerHTML = '';
@@ -708,7 +754,9 @@ async function laptopPoll() {
     const s = await NET.pending();
     if (s.pending && s.pending.id !== L.id) {
       L.id = s.pending.id;
-      if (await setPhotoDual(s.pending.img)) {
+      const imgs = s.pending.imgs || (s.pending.img ? [s.pending.img] : []);
+      if (await setPhotoDual(imgs)) {
+        L.count = limgs.length;
         L.state = 'armed'; L.armedAt = performance.now(); L.releasedAt = 0;
         laptopUI(); whoosh();
       }
@@ -719,14 +767,13 @@ async function laptopPoll() {
   setTimeout(laptopPoll, 130);
 }
 
-let limg = null;
-function setPhotoDual(url) {
-  return new Promise(res => {
+let limgs = [];            /* the incoming batch */
+function setPhotoDual(urls) {
+  const list = Array.isArray(urls) ? urls : [urls];
+  return Promise.all(list.map(u => new Promise(res => {
     const im = new Image();
-    im.onload = () => { limg = im; res(true); };
-    im.onerror = () => res(false);
-    im.src = url;
-  });
+    im.onload = () => res(im); im.onerror = () => res(null); im.src = u;
+  }))).then(imgs => { limgs = imgs.filter(Boolean); return limgs.length > 0; });
 }
 
 const MAX_PHOTOS = 24;
@@ -792,23 +839,30 @@ function animItem(it, now) {
 }
 
 async function doDrop(x, y, where) {
-  if (!limg || L.state !== 'armed') return;
+  if (!limgs.length || L.state !== 'armed') return;
   const px = x ?? W / 2, py = y ?? H / 2;
-  const w0 = Math.min(W, H) * 0.18;
-  const h0 = w0 * (limg.naturalHeight / limg.naturalWidth);
-
-  L.desk.push({
-    img: limg, born: performance.now(), iw: limg.naturalWidth, ih: limg.naturalHeight,
-    x: px - w0 / 2, y: py - h0 / 2, w: w0, h: h0,
-    tx: px - w0 / 2, ty: py - h0 / 2, tw: w0, th: h0,
-  });
-  if (L.desk.length > MAX_PHOTOS) L.desk.shift();
-  layoutDesk(performance.now());
+  const batch = limgs.slice();
 
   L.state = 'done'; laptopUI();
   thunk(); burst(px, py, 90);
   await NET.drop(where);
-  setTimeout(() => { L.state = 'waiting'; laptopUI(); }, 500);
+
+  /* the whole batch lands at the palm point, one after another, then the desk re-flows */
+  batch.forEach((im, i) => {
+    setTimeout(() => {
+      const w0 = Math.min(W, H) * 0.15;
+      const h0 = w0 * (im.naturalHeight / im.naturalWidth);
+      const ox = (i - (batch.length - 1) / 2) * 12;
+      L.desk.push({
+        img: im, born: performance.now(), iw: im.naturalWidth, ih: im.naturalHeight,
+        x: px - w0 / 2 + ox, y: py - h0 / 2 + Math.abs(ox) * 0.35, w: w0, h: h0,
+        tx: px - w0 / 2 + ox, ty: py - h0 / 2 + Math.abs(ox) * 0.35, tw: w0, th: h0,
+      });
+      if (L.desk.length > MAX_PHOTOS) L.desk.shift();
+      layoutDesk(performance.now());
+      if (i === batch.length - 1) setTimeout(() => { L.state = 'waiting'; laptopUI(); }, 420);
+    }, i * 110);
+  });
 }
 
 function laptopFrame(c, hand, now) {
@@ -1072,6 +1126,9 @@ window.__airgrab = {
                   deskTargets: L.desk.map(d => [Math.round(d.tx), Math.round(d.ty),
                                                 Math.round(d.tw), Math.round(d.th)]) }),
   setPhoto: async (url) => { await setPhoto(url); P.state = 'ready'; phoneUI(); },
+  addPhoto: (url) => addPhotos([url]),
+  countPhotos: () => photos.length,
+  photoState: () => ({ n: photos.length, state: P.state }),
   grab: async () => { await grabNow(); },
   throwIt: async () => { await throwNow(); },
   palm: (x, y) => { L.state = 'armed'; L.pos = { x, y }; L.have = true; L.openSince = performance.now() - 400; doDrop(x, y, 'palm'); },
