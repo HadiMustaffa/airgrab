@@ -1,0 +1,12 @@
+# local secrets / generated
+cert.pem
+key.pem
+received/
+shots/
+__pycache__/
+*.pyc
+
+# os noise
+Thumbs.db
+desktop.ini
+.DS_Store

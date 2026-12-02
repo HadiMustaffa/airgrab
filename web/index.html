@@ -1,0 +1,769 @@
+<!doctype html>
+<html lang="ms">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+<meta name="theme-color" content="#07090c" />
+<title>AirGrab</title>
+<style>
+  :root{
+    --lime:#c8ff2e;
+    --cyan:#39e0ff;
+    --ink:#07090c;
+    --fg:#eaf2f6;
+    --dim:#8fa3ad;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;height:100%;overflow:hidden;background:var(--ink);color:var(--fg);
+    font-family:-apple-system,"Segoe UI",system-ui,sans-serif}
+  #stage{display:block;width:100vw;height:100vh}
+  .hud{position:fixed;inset:0;pointer-events:none}
+  .top{position:absolute;top:0;left:0;right:0;padding:calc(env(safe-area-inset-top) + 14px) 16px 14px;
+    display:flex;align-items:center;gap:10px;
+    background:linear-gradient(180deg,rgba(7,9,12,.92),rgba(7,9,12,0))}
+  .brand{font-weight:800;letter-spacing:.14em;font-size:12px}
+  .brand i{color:var(--lime);font-style:normal}
+  .pill{margin-left:auto;font-size:12px;font-weight:700;padding:7px 12px;border-radius:999px;
+    background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.12);
+    backdrop-filter:blur(8px);white-space:nowrap;transition:.25s}
+  .pill.on{background:rgba(200,255,46,.16);border-color:rgba(200,255,46,.55);color:var(--lime)}
+  .pill.warn{background:rgba(255,120,60,.16);border-color:rgba(255,140,80,.5);color:#ffb488}
+  .bottom{position:absolute;left:0;right:0;bottom:0;padding:16px 16px calc(env(safe-area-inset-bottom) + 18px);
+    display:flex;flex-direction:column;gap:10px;align-items:center;
+    background:linear-gradient(0deg,rgba(7,9,12,.95),rgba(7,9,12,0))}
+  .hint{font-size:12.5px;color:var(--dim);text-align:center;line-height:1.45;max-width:34ch}
+  .hint b{color:var(--fg)}
+  button{pointer-events:auto;font:inherit;font-weight:800;letter-spacing:.04em;
+    padding:15px 26px;border-radius:16px;border:1px solid rgba(200,255,46,.45);
+    background:linear-gradient(180deg,rgba(200,255,46,.2),rgba(200,255,46,.07));
+    color:var(--lime);cursor:pointer;transition:transform .12s,filter .2s;
+    box-shadow:0 10px 30px rgba(0,0,0,.5)}
+  button:active{transform:scale(.965)}
+  button.ghost{border-color:rgba(255,255,255,.16);background:rgba(255,255,255,.05);color:var(--fg);
+    padding:11px 18px;font-size:12.5px;letter-spacing:.02em}
+  .row{display:flex;gap:10px;align-items:center;justify-content:center}
+  .mini{position:absolute;right:14px;bottom:14px;width:250px;height:188px;border-radius:16px;
+    border:1px solid rgba(255,255,255,.14);overflow:hidden;background:#000;
+    box-shadow:0 20px 50px rgba(0,0,0,.6);display:none}
+  .mini canvas{width:100%;height:100%;display:block}
+  .boot{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;
+    background:var(--ink);z-index:9;font-size:13px;letter-spacing:.18em;color:var(--dim);
+    text-align:center;padding:20px;transition:opacity .5s}
+  .boot.gone{opacity:0;pointer-events:none}
+  .boot b{color:var(--lime)}
+  body.laptop .bottom{align-items:flex-start}
+  body.laptop .hint{text-align:left}
+  body.laptop .mini{display:block}
+  body.laptop.nochat .mini{display:none}
+</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+
+<div class="hud">
+  <div class="top">
+    <div class="brand">AIR<i>GRAB</i></div>
+    <div class="pill" id="pill">…</div>
+  </div>
+
+  <div class="bottom" id="bottom">
+    <div class="hint" id="hint"></div>
+    <div class="row" id="row"></div>
+  </div>
+
+  <div class="mini"><canvas id="mini"></canvas></div>
+</div>
+
+<div class="boot" id="boot">MEMUATKAN <b>MODEL TANGAN</b>…</div>
+
+<script src="/vendor/qrcode.min.js"></script>
+<script type="module">
+import { FilesetResolver, HandLandmarker } from '/vendor/vision_bundle.mjs';
+
+/* ---------------------------------------------------------------- setup */
+const IS_LAPTOP = location.pathname.startsWith('/l');
+const Q = new URLSearchParams(location.search);
+const NOCAM = Q.has('nocam') || Q.get('cam') === '0';
+document.body.classList.add(IS_LAPTOP ? 'laptop' : 'phone');
+document.title = IS_LAPTOP ? 'AirGrab — laptop' : 'AirGrab — phone';
+
+/* innerHTML below is only ever fed literal strings defined in this file - no user data. */
+const $ = s => document.querySelector(s);
+const cvs = $('#stage'), ctx = cvs.getContext('2d');
+const miniBox = document.querySelector('.mini');
+const mcv = $('#mini'), mctx = mcv.getContext('2d');
+const pill = $('#pill'), hintEl = $('#hint'), rowEl = $('#row'), boot = $('#boot');
+
+let W = 0, H = 0, DPR = 1;
+function fit() {
+  DPR = Math.min(devicePixelRatio || 1, 2);
+  W = innerWidth; H = innerHeight;
+  cvs.width = W * DPR; cvs.height = H * DPR;
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  mcv.width = 250 * DPR; mcv.height = 188 * DPR;
+  mctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+}
+addEventListener('resize', fit); fit();
+
+const LIME = '#c8ff2e', CYAN = '#39e0ff';
+
+/* ---------------------------------------------------------------- audio */
+let AC = null;
+function ac() {
+  if (!AC) AC = new (window.AudioContext || window.webkitAudioContext)();
+  return AC;
+}
+function whoosh() {
+  try {
+    const a = ac(), t = a.currentTime;
+    const o = a.createOscillator(), g = a.createGain(), f = a.createBiquadFilter();
+    o.type = 'sawtooth'; o.frequency.setValueAtTime(120, t);
+    o.frequency.exponentialRampToValueAtTime(900, t + 0.28);
+    f.type = 'bandpass'; f.frequency.value = 900; f.Q.value = 3;
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.09, t + 0.05);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.32);
+    o.connect(f).connect(g).connect(a.destination); o.start(t); o.stop(t + 0.35);
+  } catch {}
+}
+function thunk() {
+  try {
+    const a = ac(), t = a.currentTime;
+    const o = a.createOscillator(), g = a.createGain();
+    o.type = 'sine'; o.frequency.setValueAtTime(190, t);
+    o.frequency.exponentialRampToValueAtTime(58, t + 0.22);
+    g.gain.setValueAtTime(0.28, t); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.34);
+    o.connect(g).connect(a.destination); o.start(t); o.stop(t + 0.36);
+    const o2 = a.createOscillator(), g2 = a.createGain();
+    o2.type = 'triangle'; o2.frequency.setValueAtTime(1240, t);
+    g2.gain.setValueAtTime(0.05, t); g2.gain.exponentialRampToValueAtTime(0.0001, t + 0.12);
+    o2.connect(g2).connect(a.destination); o2.start(t); o2.stop(t + 0.14);
+  } catch {}
+}
+
+/* ---------------------------------------------------------------- join QR */
+let qrImg = null, phoneURL = '';
+async function buildQR() {
+  try {
+    const info = await (await fetch('/api/info', { cache: 'no-store' })).json();
+    const scheme = info.plain ? 'http' : 'https';
+    phoneURL = `${scheme}://${info.lan}:${info.port}/p`;
+    const holder = document.createElement('div');
+    holder.style.cssText = 'position:fixed;left:-9999px;top:0';
+    document.body.appendChild(holder);
+    new QRCode(holder, { text: phoneURL, width: 512, height: 512, correctLevel: QRCode.CorrectLevel.M });
+    const c = holder.querySelector('canvas');
+    if (c) qrImg = c;
+  } catch (e) { /* offline is fine, no join QR */ }
+}
+
+/* ---------------------------------------------------------------- hand model */
+let lm = null, video = null, camOK = false, lastTs = 0, modelReady = false;
+
+async function initModel() {
+  const fileset = await FilesetResolver.forVisionTasks('/vendor/wasm');
+  lm = await HandLandmarker.createFromOptions(fileset, {
+    baseOptions: { modelAssetPath: '/vendor/hand_landmarker.task', delegate: 'GPU' },
+    runningMode: 'VIDEO',
+    numHands: 1,
+    minHandDetectionConfidence: 0.45,
+    minHandPresenceConfidence: 0.45,
+    minTrackingConfidence: 0.45,
+  });
+  modelReady = true;
+}
+
+async function initCam() {
+  video = document.createElement('video');
+  video.playsInline = true; video.muted = true; video.autoplay = true;
+  const st = await navigator.mediaDevices.getUserMedia({
+    video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } },
+    audio: false,
+  });
+  video.srcObject = st;
+  await video.play();
+  camOK = true;
+}
+
+/* finger extension test, scale-invariant */
+const D = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+const FINGERS = [[8, 6], [12, 10], [16, 14], [20, 18]];
+function readHand(pts) {
+  const wrist = pts[0], size = Math.max(D(pts[0], pts[9]), 1e-4);
+  let open = 0;
+  for (const [tip, pip] of FINGERS) {
+    if (D(pts[tip], wrist) / size > D(pts[pip], wrist) / size * 1.06) open++;
+  }
+  /* pinch is far more reliable than a fist for this model: a closed hand
+     gives the landmarker nothing to lock onto, an open hand always works */
+  const pinch = D(pts[4], pts[8]) / size;
+  const palm = pts[9];
+  return {
+    pts, open, size, pinch,
+    fist: open === 0,
+    grab: pinch < 0.42 || open === 0,
+    isOpen: open >= 3 && pinch > 0.72,
+    palm: { x: palm.x, y: palm.y },
+  };
+}
+
+/* cover-fit mapping: video -> screen, mirrored */
+function cover(vw, vh) {
+  const s = Math.max(W / vw, H / vh);
+  const dw = vw * s, dh = vh * s;
+  return { dx: (W - dw) / 2, dy: (H - dh) / 2, dw, dh };
+}
+function toScreen(p, c) {
+  return { x: c.dx + (1 - p.x) * c.dw, y: c.dy + p.y * c.dh };
+}
+
+/* smoothed hand position */
+let sx = 0, sy = 0, have = false;
+function smoothHand(p) {
+  if (!have) { sx = p.x; sy = p.y; have = true; }
+  else { sx += (p.x - sx) * 0.55; sy += (p.y - sy) * 0.55; }
+  return { x: sx, y: sy };
+}
+
+/* skeleton draw (mirrored) */
+const BONES = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[8,5],[0,9],[9,10],[10,11],[12,9],
+  [0,13],[13,14],[14,15],[16,13],[0,17],[17,18],[18,19],[20,17],[5,9],[9,13],[13,17]];
+function drawSkeleton(g, pts, c, col = LIME, w = 3) {
+  g.save();
+  g.strokeStyle = col; g.lineWidth = w; g.lineCap = 'round'; g.shadowColor = col; g.shadowBlur = 12;
+  for (const [a, b] of BONES) {
+    const p = toScreen(pts[a], c), q = toScreen(pts[b], c);
+    g.beginPath(); g.moveTo(p.x, p.y); g.lineTo(q.x, q.y); g.stroke();
+  }
+  g.fillStyle = '#fff'; g.shadowBlur = 14;
+  for (const i of [0, 4, 8, 12, 16, 20]) {
+    const p = toScreen(pts[i], c);
+    g.beginPath(); g.arc(p.x, p.y, 3.4, 0, 7); g.fill();
+  }
+  g.restore();
+}
+
+/* ---------------------------------------------------------------- confetti */
+const parts = [];
+function burst(x, y, n = 70) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2, s = 3 + Math.random() * 9;
+    parts.push({
+      x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s - 4,
+      r: 2 + Math.random() * 4, life: 1,
+      col: [LIME, CYAN, '#fff', '#ffd166'][i % 4],
+      rot: Math.random() * 7, vr: (Math.random() - .5) * .5,
+    });
+  }
+}
+function stepParts(dt) {
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const p = parts[i];
+    p.vy += 46 * dt; p.x += p.vx * dt * 60; p.y += p.vy * dt * 60;
+    p.vx *= 0.99; p.rot += p.vr; p.life -= dt * 0.8;
+    if (p.life <= 0) parts.splice(i, 1);
+  }
+}
+function drawParts(g) {
+  for (const p of parts) {
+    g.save(); g.globalAlpha = Math.max(0, p.life);
+    g.translate(p.x, p.y); g.rotate(p.rot);
+    g.fillStyle = p.col; g.fillRect(-p.r / 2, -p.r / 2, p.r, p.r * 1.7);
+    g.restore();
+  }
+}
+
+/* ---------------------------------------------------------------- photo store */
+let img = null, imgURL = null, imgW = 0, imgH = 0;
+function setPhoto(url) {
+  return new Promise(res => {
+    const im = new Image();
+    im.onload = () => { img = im; imgW = im.naturalWidth; imgH = im.naturalHeight; imgURL = url; res(true); };
+    im.onerror = () => res(false);
+    im.src = url;
+  });
+}
+function downscale(url, max = 1400) {
+  return new Promise(res => {
+    const im = new Image();
+    im.onload = () => {
+      const s = Math.min(1, max / Math.max(im.naturalWidth, im.naturalHeight));
+      const c = document.createElement('canvas');
+      c.width = Math.round(im.naturalWidth * s); c.height = Math.round(im.naturalHeight * s);
+      c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
+      res(c.toDataURL('image/jpeg', 0.86));
+    };
+    im.onerror = () => res(url);
+    im.src = url;
+  });
+}
+
+/* ---------------------------------------------------------------- API */
+const api = {
+  async grab(img) { return (await fetch('/api/grab', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ img }) })).json(); },
+  async release() { return (await fetch('/api/release', { method: 'POST' })).json(); },
+  async cancel() { return (await fetch('/api/cancel', { method: 'POST' })).json(); },
+  async drop(where) { return (await fetch('/api/drop', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ where }) })).json(); },
+  async pending() { return (await fetch('/api/pending', { cache: 'no-store' })).json(); },
+};
+
+/* ================================================================ PHONE */
+const P = {
+  state: 'empty',      // empty | ready | carrying | thrown | delivered
+  myId: 0,
+  fistSince: 0, openSince: 0, lostSince: 0,
+  hand: null, pos: { x: 0, y: 0 },
+  glow: 0, t0: performance.now(),
+};
+
+function phoneUI() {
+  if (P.state === 'empty') {
+    pill.textContent = 'TIADA GAMBAR'; pill.className = 'pill';
+    hintEl.innerHTML = 'Pilih satu gambar, kemudian <b>cubit</b> di udara untuk ambil.';
+    rowEl.innerHTML = '<button id="pick">PILIH GAMBAR</button>';
+    $('#pick').onclick = pickPhoto;
+  } else if (P.state === 'ready') {
+    pill.textContent = 'SIAP'; pill.className = 'pill on';
+    hintEl.innerHTML = '<b>Cubit</b> gambar dengan ibu jari + telunjuk untuk mengangkatnya.';
+    rowEl.innerHTML = '<button class="ghost" id="pick">TUKAR GAMBAR</button>';
+    $('#pick').onclick = pickPhoto;
+  } else if (P.state === 'carrying') {
+    pill.textContent = 'MEMBAWA'; pill.className = 'pill on';
+    hintEl.innerHTML = 'Bawa ke arah laptop, kemudian <b>buka tapak tangan</b> untuk melepaskannya.';
+    rowEl.innerHTML = '';
+  } else if (P.state === 'thrown') {
+    pill.textContent = 'DIHANTAR…'; pill.className = 'pill';
+    hintEl.innerHTML = 'Tunjukkan tapak tangan pada <b>kamera laptop</b> untuk menerimanya.';
+    rowEl.innerHTML = '';
+  } else if (P.state === 'delivered') {
+    pill.textContent = 'SAMPAI ✓'; pill.className = 'pill on';
+    hintEl.innerHTML = 'Gambar sudah berada di laptop. Ulang bila-bila masa.';
+  }
+}
+
+async function pickPhoto() {
+  const inp = document.createElement('input');
+  inp.type = 'file'; inp.accept = 'image/*';
+  inp.style.cssText = 'position:fixed;left:-9999px';
+  inp.onchange = async () => {
+    const f = inp.files && inp.files[0]; inp.remove(); if (!f) return;
+    const url = URL.createObjectURL(f);
+    if (await setPhoto(url)) { P.state = 'ready'; phoneUI(); }
+  };
+  document.body.appendChild(inp);   /* Android pickers want it attached */
+  inp.click();
+}
+
+async function grabNow() {
+  if (!img) return;
+  if (!have) P.pos = { x: W / 2, y: H * 0.44 };   /* no hand yet - start at the photo */
+  P.state = 'carrying';
+  phoneUI();
+  whoosh();
+  const small = await downscale(imgURL);
+  const r = await api.grab(small);
+  P.myId = r.id || 0;
+}
+
+async function throwNow() {
+  if (P.state !== 'carrying') return;
+  P.state = 'thrown'; phoneUI(); whoosh();
+  await api.release();
+  setTimeout(() => { if (P.state === 'thrown') { pollDone(); } }, 400);
+  pollDone();
+}
+
+let pollTimer = null;
+async function pollDone() {
+  clearTimeout(pollTimer);
+  try {
+    const s = await api.pending();
+    if (P.state === 'thrown' && !s.pending && s.seq >= P.myId) {
+      P.state = 'delivered'; phoneUI(); burst(W / 2, H / 2, 60);
+      setTimeout(() => { if (P.state === 'delivered') { P.state = 'ready'; phoneUI(); } }, 2600);
+      return;
+    }
+  } catch {}
+  pollTimer = setTimeout(pollDone, 500);
+}
+
+function phoneFrame(c, hand, now) {
+  const dt = Math.min((now - P.t0) / 1000, 0.05); P.t0 = now;
+
+  /* gesture state machine */
+  if (hand) {
+    P.hand = hand;
+    const p = toScreen(hand.palm, c);
+    P.pos = smoothHand(p);
+    if (hand.grab) { if (!P.fistSince) P.fistSince = now; } else P.fistSince = 0;
+    if (hand.isOpen) { if (!P.openSince) P.openSince = now; } else P.openSince = 0;
+    P.lostSince = 0;
+  } else {
+    P.hand = null; P.fistSince = 0; P.openSince = 0;
+    if (!P.lostSince) P.lostSince = now;
+  }
+
+  if (P.state === 'ready' && P.fistSince && now - P.fistSince > 240) grabNow();
+  if (P.state === 'carrying' && P.openSince && now - P.openSince > 200) throwNow();
+  /* carrying the photo out of the phone's view = you're walking it to the laptop */
+  if (P.state === 'carrying' && P.lostSince && now - P.lostSince > 800) throwNow();
+
+  /* ---- draw ---- */
+  ctx.clearRect(0, 0, W, H);
+  drawVideoBg(ctx, c, 0.35, true);
+  drawGrid(ctx, 0.05);
+
+  /* the photos */
+  if (img) {
+    if (P.state === 'empty' || P.state === 'ready' || P.state === 'delivered') {
+      const maxW = Math.min(W * 0.66, 520), maxH = H * 0.5;
+      const s = Math.min(maxW / imgW, maxH / imgH);
+      const w = imgW * s, h = imgH * s;
+      const cx = W / 2, cy = H * 0.44;
+      const pulse = P.state === 'ready' ? 0.5 + 0.5 * Math.sin(now / 420) : 0;
+      ctx.save();
+      ctx.shadowColor = 'rgba(200,255,46,' + (0.25 + 0.3 * pulse) + ')';
+      ctx.shadowBlur = 40 + 25 * pulse;
+      roundImg(ctx, img, cx - w / 2, cy - h / 2, w, h, 18);
+      ctx.restore();
+      ctx.save();
+      ctx.strokeStyle = 'rgba(200,255,46,' + (0.25 + 0.35 * pulse) + ')';
+      ctx.lineWidth = 1.5; ctx.setLineDash([7, 7]); ctx.lineDashOffset = -now / 40;
+      roundRect(ctx, cx - w / 2 - 10, cy - h / 2 - 10, w + 20, h + 20, 24); ctx.stroke();
+      ctx.restore();
+      if (P.state === 'delivered') { /* handled by burst */ }
+    }
+    if (P.state === 'carrying' || P.state === 'thrown') {
+      const { x, y } = P.pos;
+      const target = Math.min(W, H) * 0.52;
+      const s = Math.min(target / imgW, target / imgH);
+      const w = imgW * s, h = imgH * s;
+      const wob = Math.sin(now / 260) * 0.035;
+      ctx.save();
+      ctx.translate(x, y); ctx.rotate(wob);
+      ctx.shadowColor = 'rgba(200,255,46,.85)'; ctx.shadowBlur = 46;
+      roundImg(ctx, img, -w / 2, -h / 2, w, h, 16);
+      ctx.restore();
+      /* grip ring */
+      ctx.save();
+      ctx.strokeStyle = P.state === 'thrown' ? 'rgba(57,224,255,.75)' : 'rgba(200,255,46,.85)';
+      ctx.lineWidth = 2.5;
+      const rr = 26 + 6 * Math.sin(now / 180);
+      ctx.beginPath(); ctx.arc(x, y + h * 0.34, rr, 0, 7); ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  if (P.hand) {
+    drawSkeleton(ctx, P.hand.pts, c, P.state === 'carrying' ? LIME : 'rgba(200,255,46,.55)', 3);
+    /* pinch grip marker between thumb + index tips */
+    const a = toScreen(P.hand.pts[4], c), b2 = toScreen(P.hand.pts[8], c);
+    const mx = (a.x + b2.x) / 2, my = (a.y + b2.y) / 2;
+    const close = Math.max(0, Math.min(1, 1 - P.hand.pinch / 0.9));
+    ctx.save();
+    ctx.strokeStyle = 'rgba(200,255,46,' + (0.35 + 0.6 * close) + ')';
+    ctx.lineWidth = 2;
+    ctx.shadowColor = LIME; ctx.shadowBlur = 16;
+    ctx.beginPath(); ctx.arc(mx, my, 9 + 12 * (1 - close), 0, 7); ctx.stroke();
+    if (P.state === 'ready' && P.fistSince) {
+      const k = Math.min(1, (now - P.fistSince) / 240);
+      ctx.strokeStyle = LIME; ctx.lineWidth = 3.5;
+      ctx.beginPath(); ctx.arc(mx, my, 24, -Math.PI / 2, -Math.PI / 2 + k * Math.PI * 2); ctx.stroke();
+    }
+    ctx.restore();
+  }
+  stepParts(dt); drawParts(ctx);
+}
+
+/* ================================================================ LAPTOP */
+const L = {
+  state: 'waiting',   // waiting | armed | done | nocam
+  id: 0, armedAt: 0, releasedAt: 0,
+  have: false, openSince: 0, pos: { x: 0, y: 0 },
+  desk: [],           // {img, x, y, w, h, born}
+  anim: null,         // {img, from:{x,y,w,h}, to:{x,y,w,h}, t0, dur}
+  t0: performance.now(),
+};
+
+function laptopUI() {
+  if (L.state === 'waiting') {
+    pill.textContent = camOK ? 'MENUNGGU' : 'MENUNGGU (tanpa kamera)'; pill.className = 'pill';
+    hintEl.innerHTML = camOK
+      ? 'Buka halaman ini dan biarkan kamera laptop hidup. Angkat gambar di telefon, buka tapak tangan di depan kamera ini.'
+      : 'Kamera tidak aktif — gambar akan jatuh di tengah skrin.';
+    rowEl.innerHTML = '<button class="ghost" id="rc">KOSONGKAN MEJA</button>';
+    $('#rc').onclick = clearDesk;
+  } else if (L.state === 'armed') {
+    pill.textContent = 'TANGKAP!'; pill.className = 'pill on';
+    hintEl.innerHTML = 'Ada gambar dalam perjalanan. <b>Buka tapak tangan</b> di depan kamera — gambar akan jatuh di situ.';
+  } else if (L.state === 'done') {
+    pill.textContent = 'DITERIMA ✓'; pill.className = 'pill on';
+    hintEl.innerHTML = '';
+  }
+}
+
+function clearDesk() { L.desk = []; L.anim = null; }
+
+async function laptopPoll() {
+  try {
+    const s = await api.pending();
+    if (s.pending && s.pending.id !== L.id) {
+      L.id = s.pending.id;
+      if (await setPhotoDual(s.pending.img)) {
+        L.state = 'armed'; L.armedAt = performance.now(); L.releasedAt = 0;
+        laptopUI(); whoosh();
+      }
+    }
+    if (!s.pending && L.state === 'armed') { L.state = 'waiting'; laptopUI(); }
+    if (s.released && L.state === 'armed' && !L.releasedAt) L.releasedAt = performance.now();
+  } catch {}
+  setTimeout(laptopPoll, 130);
+}
+
+let limg = null;
+function setPhotoDual(url) {
+  return new Promise(res => {
+    const im = new Image();
+    im.onload = () => { limg = im; res(true); };
+    im.onerror = () => res(false);
+    im.src = url;
+  });
+}
+
+async function doDrop(x, y, where) {
+  if (!limg || L.state !== 'armed') return;
+  /* target placement */
+  const maxW = Math.min(W * 0.34, 420), maxH = H * 0.44;
+  const s = Math.min(maxW / limg.naturalWidth, maxH / limg.naturalHeight);
+  const w = limg.naturalWidth * s, h = limg.naturalHeight * s;
+  const jitter = () => (Math.random() - 0.5) * 40;
+  const tx = Math.max(20, Math.min(W - w - 20, (x ?? W / 2) - w / 2 + jitter()));
+  const ty = Math.max(80, Math.min(H - h - 120, (y ?? H / 2) - h / 2 + jitter()));
+
+  L.anim = { img: limg, x, y, tx, ty, w, h, t0: performance.now(), dur: 520, where };
+  L.state = 'done'; laptopUI();
+  thunk(); burst(x ?? W / 2, y ?? H / 2, 90);
+  await api.drop(where);
+  setTimeout(() => {
+    L.desk.push({ img: limg, x: tx, y: ty, w, h, born: performance.now() });
+    if (L.desk.length > 8) L.desk.shift();
+    L.anim = null; L.state = 'waiting'; laptopUI();
+  }, 620);
+}
+
+function laptopFrame(c, hand, now) {
+  const dt = Math.min((now - L.t0) / 1000, 0.05); L.t0 = now;
+
+  if (hand) {
+    const p = toScreen(hand.palm, c);
+    L.pos = smoothHand(p);
+    L.have = true;
+    if (hand.isOpen) {
+      if (!L.openSince) L.openSince = now;
+      if (L.state === 'armed' && now - L.openSince > 160) doDrop(L.pos.x, L.pos.y, 'palm');
+    } else L.openSince = 0;
+  } else {
+    L.have = false; L.openSince = 0;
+  }
+
+  /* fallback: phone released but no palm seen for 2.2s */
+  if (L.state === 'armed' && L.releasedAt && now - L.releasedAt > 2200 && now - L.armedAt > 800) {
+    doDrop(W / 2, H * 0.46, !camOK ? 'nocam' : 'centre');
+  }
+
+  /* ---- draw ---- */
+  ctx.clearRect(0, 0, W, H);
+  drawVideoBg(ctx, c, camOK ? 0.16 : 0, true);
+  drawGrid(ctx, 0.045);
+
+  /* join QR when the desk is still empty */
+  if (IS_LAPTOP && !L.desk.length && L.state === 'waiting' && qrImg) {
+    const q = Math.min(W, H) * 0.28;
+    const qx = W / 2 - q / 2, qy = H * 0.26;
+    ctx.save();
+    ctx.globalAlpha = 0.92;
+    ctx.shadowColor = 'rgba(0,0,0,.7)'; ctx.shadowBlur = 40;
+    ctx.fillStyle = '#fff';
+    roundRect(ctx, qx - 14, qy - 14, q + 28, q + 28, 18); ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.drawImage(qrImg, qx, qy, q, q);
+    ctx.restore();
+    ctx.save();
+    ctx.fillStyle = 'rgba(255,255,255,.55)'; ctx.font = '700 12px system-ui'; ctx.textAlign = 'center';
+    ctx.fillText('IMBAS UNTUK BUKA DI TELEFON  ·  ADVANCED → PROCEED', W / 2, qy + q + 46);
+    ctx.fillStyle = 'rgba(200,255,46,.8)'; ctx.font = '700 13px ui-monospace,monospace';
+    ctx.fillText(phoneURL, W / 2, qy + q + 70);
+    ctx.restore();
+  }
+
+  /* desk photos */
+  for (const d of L.desk) {
+    const age = (now - d.born) / 1000;
+    const pop = Math.min(1, age / 0.3);
+    ctx.save();
+    ctx.globalAlpha = 0.96;
+    ctx.shadowColor = 'rgba(0,0,0,.65)'; ctx.shadowBlur = 28; ctx.shadowOffsetY = 12;
+    roundImg(ctx, d.img, d.x, d.y, d.w * (0.96 + 0.04 * pop), d.h * (0.96 + 0.04 * pop), 14);
+    ctx.restore();
+  }
+
+  /* arrival animation */
+  if (L.anim) {
+    const k = Math.min(1, (now - L.anim.t0) / L.anim.dur);
+    const e = 1 - Math.pow(1 - k, 3);
+    const x = L.anim.x + (L.anim.tx - L.anim.x) * e;
+    const y = L.anim.y + (L.anim.ty - L.anim.y) * e;
+    const sc = 0.32 + 0.68 * e;
+    const w = L.anim.w * sc, h = L.anim.h * sc;
+    ctx.save();
+    ctx.shadowColor = 'rgba(200,255,46,.8)'; ctx.shadowBlur = 40 * (1 - e * 0.4);
+    roundImg(ctx, L.anim.img, x - w / 2, y - h / 2, w, h, 14);
+    ctx.restore();
+  }
+
+  /* drop halo while armed */
+  if (L.state === 'armed') {
+    const r = 54 + 10 * Math.sin(now / 220);
+    const px = L.have ? L.pos.x : W / 2, py = L.have ? L.pos.y : H * 0.46;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(200,255,46,.9)'; ctx.lineWidth = 3;
+    ctx.shadowColor = LIME; ctx.shadowBlur = 26;
+    ctx.beginPath(); ctx.arc(px, py, r, 0, 7); ctx.stroke();
+    ctx.setLineDash([5, 9]); ctx.lineDashOffset = -now / 30;
+    ctx.beginPath(); ctx.arc(px, py, r + 16, 0, 7); ctx.stroke();
+    ctx.restore();
+  }
+
+  if (hand) drawSkeleton(ctx, hand.pts, c, L.state === 'armed' ? LIME : 'rgba(200,255,46,.5)', 3);
+  stepParts(dt); drawParts(ctx);
+
+  /* mini camera */
+  if (camOK && video && video.readyState >= 2) {
+    mctx.clearRect(0, 0, 250, 188);
+    const mc = { dx: 0, dy: 0, dw: 250, dh: 188 };
+    const s = Math.max(250 / video.videoWidth, 188 / video.videoHeight);
+    const dw = video.videoWidth * s, dh = video.videoHeight * s;
+    mctx.save(); mctx.translate(250, 0); mctx.scale(-1, 1);
+    mctx.drawImage(video, (250 - dw) / 2, (188 - dh) / 2, dw, dh);
+    mctx.restore();
+    if (hand) {
+      mctx.save(); mctx.strokeStyle = LIME; mctx.lineWidth = 1.6;
+      for (const [a, b] of BONES) {
+        const p = toScreen(hand.pts[a], mc), q = toScreen(hand.pts[b], mc);
+        mctx.beginPath(); mctx.moveTo(p.x, p.y); mctx.lineTo(q.x, q.y); mctx.stroke();
+      }
+      mctx.restore();
+    }
+  }
+}
+
+/* ---------------------------------------------------------------- draw utils */
+function drawVideoBg(g, c, alpha, blur) {
+  if (!camOK || !video || video.readyState < 2) {
+    g.save(); g.fillStyle = '#07090c'; g.fillRect(0, 0, W, H); g.restore(); return;
+  }
+  g.save();
+  g.globalAlpha = alpha;
+  g.translate(W, 0); g.scale(-1, 1);
+  g.drawImage(video, W - c.dx - c.dw, c.dy, c.dw, c.dh);
+  g.restore();
+}
+function drawGrid(g, a) {
+  g.save(); g.strokeStyle = `rgba(255,255,255,${a})`; g.lineWidth = 1;
+  const step = 64;
+  for (let x = 0; x < W; x += step) { g.beginPath(); g.moveTo(x, 0); g.lineTo(x, H); g.stroke(); }
+  for (let y = 0; y < H; y += step) { g.beginPath(); g.moveTo(0, y); g.lineTo(W, y); g.stroke(); }
+  g.restore();
+}
+function roundRect(g, x, y, w, h, r) {
+  g.beginPath();
+  g.moveTo(x + r, y);
+  g.arcTo(x + w, y, x + w, y + h, r);
+  g.arcTo(x + w, y + h, x, y + h, r);
+  g.arcTo(x, y + h, x, y, r);
+  g.arcTo(x, y, x + w, y, r);
+  g.closePath();
+}
+function roundImg(g, im, x, y, w, h, r) {
+  g.save(); roundRect(g, x, y, w, h, r); g.clip();
+  g.drawImage(im, x, y, w, h); g.restore();
+}
+
+/* ---------------------------------------------------------------- main loop */
+let lastNow = 0, lastDetect = 0;
+function loop() {
+  requestAnimationFrame(loop);
+  const now = performance.now();
+  const live = !!(modelReady && video && video.readyState >= 2);
+  const c = live ? cover(video.videoWidth, video.videoHeight)
+                 : { dx: 0, dy: 0, dw: W, dh: H };
+  let hand = null;
+  /* run detection ~ every frame but throttle to 30fps */
+  if (live && now - lastDetect > 33) {
+    lastDetect = now;
+    try {
+      const ts = Math.max(Math.round(now), lastTs + 1); lastTs = ts;
+      const res = lm.detectForVideo(video, ts);
+      if (res.landmarks && res.landmarks.length) hand = readHand(res.landmarks[0]);
+    } catch (e) { /* swallow transient wasm errors */ }
+  }
+  if (IS_LAPTOP) laptopFrame(c, hand, now); else phoneFrame(c, hand, now);
+
+  /* no camera: dim everything and say so, but keep the app usable */
+  if (!live) {
+    ctx.save();
+    ctx.fillStyle = 'rgba(7,9,12,.32)'; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = 'rgba(255,255,255,.34)';
+    ctx.font = '700 11px system-ui'; ctx.textAlign = 'center';
+    ctx.letterSpacing = '2px';
+    ctx.fillText(NOCAM ? 'MODE TANPA KAMERA' : 'MENCARI KAMERA…', W / 2, 26);
+    ctx.restore();
+  }
+}
+requestAnimationFrame(loop);
+
+/* ---------------------------------------------------------------- boot */
+(async () => {
+  try {
+    await initModel();
+    boot.innerHTML = 'MEMULAKAN <b>KAMERA</b>…';
+    if (!NOCAM) { try { await initCam(); } catch (e) { camOK = false; } }
+    setInterval(() => {}, 1000);
+    if (IS_LAPTOP) { document.body.classList.toggle('nochat', !camOK); laptopUI(); laptopPoll(); buildQR(); }
+    else { phoneUI(); }
+    boot.classList.add('gone');
+    if (P.state !== 'empty') phoneUI();
+  } catch (e) {
+    boot.innerHTML = 'GAGAL MUATKAN MODEL<br><span style="color:#ff8f6b">' + (e && e.message) + '</span>';
+    console.error(e);
+  }
+})();
+
+/* ---------------------------------------------------------------- debug hooks (used by tests) */
+window.__airgrab = {
+  state: () => ({ mode: IS_LAPTOP ? 'laptop' : 'phone', camOK, modelReady,
+                  phone: P.state, laptop: L.state, desk: L.desk.length, parts: parts.length }),
+  setPhoto: async (url) => { await setPhoto(url); P.state = 'ready'; phoneUI(); },
+  grab: async () => { await grabNow(); },
+  throwIt: async () => { await throwNow(); },
+  palm: (x, y) => { L.state = 'armed'; L.pos = { x, y }; L.have = true; L.openSince = performance.now() - 400; doDrop(x, y, 'palm'); },
+  dropCentre: () => { L.state = 'armed'; doDrop(W / 2, H * 0.46, 'centre'); },
+  clear: clearDesk,
+  /* run the classifier on a still image, to sanity-check the fist/palm test */
+  readPhoto: async (url) => {
+    const fs = await FilesetResolver.forVisionTasks('/vendor/wasm');
+    const l2 = await HandLandmarker.createFromOptions(fs, {
+      baseOptions: { modelAssetPath: '/vendor/hand_landmarker.task', delegate: 'CPU' },
+      runningMode: 'IMAGE', numHands: 1,
+    });
+    const im = new Image(); im.crossOrigin = 'anonymous';
+    await new Promise((res, rej) => { im.onload = res; im.onerror = rej; im.src = url; });
+    const r = l2.detect(im);
+    if (!r.landmarks || !r.landmarks.length) return { hands: 0 };
+    const h = readHand(r.landmarks[0]);
+    return { hands: r.landmarks.length, open: h.open, pinch: +h.pinch.toFixed(2), grab: h.grab, isOpen: h.isOpen, palm: h.palm };
+  },
+};
+</script>
+</body>
+</html>

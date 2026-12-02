@@ -1,0 +1,104 @@
+# AirGrab — grab a photo in the air, drop it on the laptop
+
+A Huawei-harmonyOS-style party trick, built for a Pixel 6 Pro + this Windows laptop.
+No app install on the phone. Hand tracking runs in the browser (MediaPipe HandLandmarker).
+
+```
+phone:  pick a photo -> PINCH it in the air -> walk hand toward the laptop
+laptop: its own webcam sees your palm -> photo lands where your hand is, with confetti + thud
+```
+
+---
+
+## Once, before the first run
+
+1. **Firewall** — right-click `allow-firewall.cmd` → *Run as administrator*.
+   Without this Windows silently blocks your phone from reaching the PC.
+2. Both devices on the **same Wi-Fi** (this PC: `192.168.68.2`).
+
+## Every time
+
+```
+start.cmd
+```
+
+It prints the URLs, opens the laptop page in your browser, and keeps running.
+Ctrl+C in that window to stop.
+
+- **Laptop page**: `https://localhost:8443/l` → click **Allow** on the camera prompt.
+  On an empty desk it shows a QR code for the phone.
+- **Phone**: scan the QR (or type `https://192.168.68.2:8443/p`).
+  Chrome will warn about the self-signed certificate: **Advanced → Proceed**.
+  Then **Allow** camera and microphone-free video.
+
+## On stage
+
+1. Phone: **PILIH GAMBAR** → pick any photo from the gallery.
+2. Hold your **thumb and index finger together** in front of the front camera, over
+   the photo. A ring + progress arc appears — it lifts.
+3. Carry your hand toward the laptop — the photo follows your hand on the phone screen.
+4. **Open your palm** at the laptop camera. Ring pulses, photo drops where your palm is,
+   confetti + thud. The phone confirms **SAMPAI ✓**.
+
+### Release paths (all three work)
+
+| what you do | result |
+|---|---|
+| open palm at the **laptop** camera | drops at your palm — the magic one |
+| open palm at the **phone** camera | sends; laptop drops it where its own palm is, else centre |
+| just pull your hand **out of frame** on the phone | sends after 0.8 s (walking it over) |
+| no palm seen at the laptop within 2.2 s | lands centre-screen, still looks intentional |
+
+## Why pinch, not a fist
+
+Huawei's version is a fist. This one is a pinch, deliberately: the public MediaPipe
+hand model gave **0 detections** on three separate clenched-fist photos, and **4/4
+fingers open** on open-palm photos. A closed hand gives the landmarker nothing to lock
+onto, so a fist would fail on camera where Huawei uses custom silicon. Pinch keeps the
+hand open → reliably tracked.
+
+## How it works
+
+- **Hand tracking**: MediaPipe Tasks Vision `HandLandmarker` (float16, GPU delegate),
+  21 landmarks at ~30 fps, wasm + model served locally (no CDN, works offline).
+- **Grab test**: thumb-tip↔index-tip distance / palm width < 0.42 (measured: open palms
+  gave 0.93–1.39, a pinch gives ~0.2).
+- **Transport**: nothing fancy — the phone POSTs the photo (downscaled JPEG, inlined)
+  to `server.py`; the laptop polls `/api/pending` every 130 ms. The hand only carries a
+  token, the bytes travel over Wi-Fi. Python stdlib only, zero pip installs.
+- **Position mapping**: front-camera pixels → screen via mirrored cover-fit maths, so
+  the photo sits under your hand where you see it.
+
+## Files
+
+| file | what |
+|---|---|
+| `server.py` | HTTPS relay + static server (8443, plain-HTTP redirect on 8080) |
+| `web/index.html` | both pages in one file, `/p` = phone, `/l` = laptop |
+| `web/vendor/` | MediaPipe wasm + hand_landmarker.task + qrcode.min.js (~20 MB) |
+| `cert.pem` / `key.pem` | self-signed cert with SAN for the LAN IP |
+| `allow-firewall.cmd` | one-time firewall rules (run as admin) |
+| `start.cmd` | normal launcher |
+
+## Troubleshooting
+
+- **Phone loads nothing** → firewall rule not applied, or phone on a different network
+  (mobile data / guest Wi-Fi). Check `https://192.168.68.2:8443/p` loads at all.
+- **"Your connection is not private"** → expected: self-signed cert. Advanced → Proceed.
+- **Camera blocked** → the page must be HTTPS. Do not open the phone page over `http://`.
+- **No hand detected** → hand too far / too dark. 30–60 cm from the front camera works best.
+- **Port already in use** → another AirGrab is running; the server now refuses to start twice.
+- **PC IP changed** (DHCP) → new IP means a new cert SAN warning and a new QR; regenerate:
+  `openssl req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out cert.pem -days 825 -subj "/CN=airgrab" -addext "subjectAltName=DNS:localhost,IP:127.0.0.1,IP:<new-ip>`"
+
+## Test hooks (no camera needed)
+
+`?nocam=1` runs without a camera. In the console:
+
+```js
+__airgrab.state()                 // {mode, camOK, modelReady, phone, laptop, desk}
+__airgrab.setPhoto(dataURL)       // phone: load a photo
+__airgrab.grab(); __airgrab.throwIt()
+__airgrab.palm(x, y)              // laptop: simulate a palm catch
+__airgrab.readPhoto(url)          // run the classifier on any still image
+```
