@@ -112,7 +112,8 @@ function fit() {
   mcv.width = 250 * DPR; mcv.height = 188 * DPR;
   mctx.setTransform(DPR, 0, 0, DPR, 0, 0);
 }
-addEventListener('resize', fit); fit();
+addEventListener('resize', () => { fit(); layoutDesk(performance.now()); });
+fit();
 
 const LIME = '#c8ff2e', CYAN = '#39e0ff';
 
@@ -728,25 +729,86 @@ function setPhotoDual(url) {
   });
 }
 
+const MAX_PHOTOS = 24;
+
+/* Lay every received photo out on a grid that fits the whole desk: search the column count
+   that maximises the total displayed area, then contain each photo in its cell. */
+function layoutDesk(now) {
+  const n = L.desk.length;
+  if (!n) return;
+  const padX = Math.max(24, W * 0.03);
+  const reserveR = (IS_LAPTOP && camOK) ? 285 : 0;   /* keep the camera PiP clear */
+  const top = 92, bottom = 96, gap = 10;
+  const availW = W - padX * 2 - reserveR;
+  const availH = H - top - bottom;
+  if (availW < 80 || availH < 80) return;
+
+  let best = null;
+  const maxCols = Math.min(n, 8);
+  for (let cols = 1; cols <= maxCols; cols++) {
+    const rows = Math.ceil(n / cols);
+    const cw = (availW - gap * (cols - 1)) / cols;
+    const ch = (availH - gap * (rows - 1)) / rows;
+    if (cw <= 20 || ch <= 20) continue;
+    let area = 0;
+    for (const it of L.desk) {
+      const iw = it.iw || it.img.naturalWidth, ih = it.ih || it.img.naturalHeight;
+      const sc = Math.min(cw / iw, ch / ih);
+      area += (iw * sc) * (ih * sc);
+    }
+    if (!best || area > best.area) best = { area, cols, rows, cw, ch };
+  }
+  if (!best) return;
+
+  let { cols, rows, cw, ch } = best;
+  /* keep a lone photo from becoming a full-screen wall, and keep cards tidy */
+  cw = Math.min(cw, 560); ch = Math.min(ch, 430);
+  const gridW = cw * cols + gap * (cols - 1);
+  const gridH = ch * rows + gap * (rows - 1);
+  const x0 = padX + Math.max(0, (availW - gridW) / 2);
+  const y0 = top + Math.max(0, (availH - gridH) / 2);
+
+  L.desk.forEach((it, i) => {
+    const c = i % cols, r = Math.floor(i / cols);
+    /* centre a short last row instead of leaving it hanging on the left */
+    const inRow = Math.min(cols, n - r * cols);
+    const rowShift = (cols - inRow) * (cw + gap) / 2;
+    it.tx = x0 + c * (cw + gap) + rowShift;
+    it.ty = y0 + r * (ch + gap);
+    it.tw = cw; it.th = ch;      /* every card is the same size: that is the grid */
+    /* animate from wherever it currently is */
+    it.ax = it.x; it.ay = it.y; it.aw = it.w; it.ah = it.h; it.at = now;
+  });
+}
+
+function animItem(it, now) {
+  const k = it.at ? Math.min(1, (now - it.at) / 420) : 1;
+  const e = 1 - Math.pow(1 - k, 3);
+  it.x = it.ax + (it.tx - it.ax) * e;
+  it.y = it.ay + (it.ty - it.ay) * e;
+  it.w = it.aw + (it.tw - it.aw) * e;
+  it.h = it.ah + (it.th - it.ah) * e;
+  return e;
+}
+
 async function doDrop(x, y, where) {
   if (!limg || L.state !== 'armed') return;
-  /* target placement */
-  const maxW = Math.min(W * 0.34, 420), maxH = H * 0.44;
-  const s = Math.min(maxW / limg.naturalWidth, maxH / limg.naturalHeight);
-  const w = limg.naturalWidth * s, h = limg.naturalHeight * s;
-  const jitter = () => (Math.random() - 0.5) * 40;
-  const tx = Math.max(20, Math.min(W - w - 20, (x ?? W / 2) - w / 2 + jitter()));
-  const ty = Math.max(80, Math.min(H - h - 120, (y ?? H / 2) - h / 2 + jitter()));
+  const px = x ?? W / 2, py = y ?? H / 2;
+  const w0 = Math.min(W, H) * 0.18;
+  const h0 = w0 * (limg.naturalHeight / limg.naturalWidth);
 
-  L.anim = { img: limg, x, y, tx, ty, w, h, t0: performance.now(), dur: 520, where };
+  L.desk.push({
+    img: limg, born: performance.now(), iw: limg.naturalWidth, ih: limg.naturalHeight,
+    x: px - w0 / 2, y: py - h0 / 2, w: w0, h: h0,
+    tx: px - w0 / 2, ty: py - h0 / 2, tw: w0, th: h0,
+  });
+  if (L.desk.length > MAX_PHOTOS) L.desk.shift();
+  layoutDesk(performance.now());
+
   L.state = 'done'; laptopUI();
-  thunk(); burst(x ?? W / 2, y ?? H / 2, 90);
+  thunk(); burst(px, py, 90);
   await NET.drop(where);
-  setTimeout(() => {
-    L.desk.push({ img: limg, x: tx, y: ty, w, h, born: performance.now() });
-    if (L.desk.length > 8) L.desk.shift();
-    L.anim = null; L.state = 'waiting'; laptopUI();
-  }, 620);
+  setTimeout(() => { L.state = 'waiting'; laptopUI(); }, 500);
 }
 
 function laptopFrame(c, hand, now) {
@@ -801,29 +863,37 @@ function laptopFrame(c, hand, now) {
     ctx.restore();
   }
 
-  /* desk photos */
+  /* desk photos: uniform cards on a grid, each photo contained inside its card
+     (oldest first, so the newest lands on top) */
   for (const d of L.desk) {
-    const age = (now - d.born) / 1000;
-    const pop = Math.min(1, age / 0.3);
+    const e = animItem(d, now);
+    const r = Math.max(8, Math.min(16, Math.min(d.w, d.h) * 0.06));
+    const pad = Math.max(6, Math.min(14, Math.min(d.w, d.h) * 0.05));
     ctx.save();
-    ctx.globalAlpha = 0.96;
-    ctx.shadowColor = 'rgba(0,0,0,.65)'; ctx.shadowBlur = 28; ctx.shadowOffsetY = 12;
-    roundImg(ctx, d.img, d.x, d.y, d.w * (0.96 + 0.04 * pop), d.h * (0.96 + 0.04 * pop), 14);
+    ctx.globalAlpha = 0.35 + 0.65 * Math.min(1, e * 1.6);
+    ctx.shadowColor = 'rgba(0,0,0,.7)';
+    ctx.shadowBlur = 16 + 14 * (1 - e);
+    ctx.shadowOffsetY = 6 + 10 * (1 - e);
+    roundRect(ctx, d.x, d.y, d.w, d.h, r);
+    ctx.fillStyle = 'rgba(255,255,255,.055)'; ctx.fill();
+    ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
+    ctx.strokeStyle = 'rgba(255,255,255,.10)'; ctx.lineWidth = 1; ctx.stroke();
+    /* the photo itself, aspect preserved, centred in the card */
+    const iw = d.iw || d.img.naturalWidth, ih = d.ih || d.img.naturalHeight;
+    const sc = Math.min((d.w - pad * 2) / iw, (d.h - pad * 2) / ih);
+    if (sc > 0) {
+      const pw = iw * sc, ph = ih * sc;
+      roundImg(ctx, d.img, d.x + (d.w - pw) / 2, d.y + (d.h - ph) / 2, pw, ph,
+               Math.max(4, r - 4));
+    }
     ctx.restore();
-  }
-
-  /* arrival animation */
-  if (L.anim) {
-    const k = Math.min(1, (now - L.anim.t0) / L.anim.dur);
-    const e = 1 - Math.pow(1 - k, 3);
-    const x = L.anim.x + (L.anim.tx - L.anim.x) * e;
-    const y = L.anim.y + (L.anim.ty - L.anim.y) * e;
-    const sc = 0.32 + 0.68 * e;
-    const w = L.anim.w * sc, h = L.anim.h * sc;
-    ctx.save();
-    ctx.shadowColor = 'rgba(200,255,46,.8)'; ctx.shadowBlur = 40 * (1 - e * 0.4);
-    roundImg(ctx, L.anim.img, x - w / 2, y - h / 2, w, h, 14);
-    ctx.restore();
+    if (d === L.desk[L.desk.length - 1] && e < 0.999) {
+      ctx.save();
+      ctx.strokeStyle = `rgba(200,255,46,${0.85 * (1 - e)})`;
+      ctx.lineWidth = 2; ctx.shadowColor = LIME; ctx.shadowBlur = 20;
+      roundRect(ctx, d.x - 3, d.y - 3, d.w + 6, d.h + 6, r + 3); ctx.stroke();
+      ctx.restore();
+    }
   }
 
   /* drop halo while armed */
@@ -996,13 +1066,35 @@ window.__airgrab = {
   state: () => ({ mode: IS_LAPTOP ? 'laptop' : 'phone', camOK, modelReady,
                   phone: P.state, laptop: L.state, desk: L.desk.length, parts: parts.length,
                   transport: MODE, code: T.code, connected: T.connected,
-                  fps, detFps, foundPct, pinch: +PINCH.toFixed(2) }),
+                  fps, detFps, foundPct, pinch: +PINCH.toFixed(2),
+                  deskRects: L.desk.map(d => [Math.round(d.x), Math.round(d.y),
+                                              Math.round(d.w), Math.round(d.h)]),
+                  deskTargets: L.desk.map(d => [Math.round(d.tx), Math.round(d.ty),
+                                                Math.round(d.tw), Math.round(d.th)]) }),
   setPhoto: async (url) => { await setPhoto(url); P.state = 'ready'; phoneUI(); },
   grab: async () => { await grabNow(); },
   throwIt: async () => { await throwNow(); },
   palm: (x, y) => { L.state = 'armed'; L.pos = { x, y }; L.have = true; L.openSince = performance.now() - 400; doDrop(x, y, 'palm'); },
   dropCentre: () => { L.state = 'armed'; doDrop(W / 2, H * 0.46, 'centre'); },
   clear: clearDesk,
+  seedDesk: (n = 8) => {
+    L.desk = [];
+    for (let i = 0; i < n; i++) {
+      const ratio = [1.5, 0.75, 1, 1.33][i % 4];
+      const c = document.createElement('canvas');
+      c.width = Math.round(600 * ratio); c.height = 600;
+      const g = c.getContext('2d');
+      g.fillStyle = `hsl(${(i * 47) % 360},55%,45%)`; g.fillRect(0, 0, c.width, c.height);
+      g.fillStyle = '#fff'; g.font = 'bold 110px sans-serif';
+      g.fillText(String(i + 1), 40, 160);
+      const im = new Image(); im.src = c.toDataURL('image/jpeg', 0.8);
+      L.desk.push({ img: im, iw: c.width, ih: c.height, born: performance.now(),
+                    x: W / 2, y: H / 2, w: 60, h: 45, tx: W / 2, ty: H / 2, tw: 60, th: 45 });
+    }
+    if (L.desk.length > MAX_PHOTOS) L.desk.splice(0, L.desk.length - MAX_PHOTOS);
+    layoutDesk(performance.now());
+    return L.desk.length;
+  },
   /* exercise the real camera path with a synthetic stream (no device needed) */
   debugCam: async () => {
     const c = document.createElement('canvas'); c.width = 640; c.height = 480;
