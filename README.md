@@ -80,6 +80,20 @@ Batches over 2 photos are downscaled to a 1200 px long edge at q0.82 (single pho
 so five images still cross a mobile connection quickly. The throw waits for the upload to finish
 before sending the release, otherwise the release could overtake the images on the relay.
 
+### Cameras are optional
+
+| camera on the laptop | behaviour |
+|---|---|
+| on | palm position picks where the photo lands (the magic version) |
+| off / denied / none | photos drop centre-screen 250 ms after the phone releases; no palm needed |
+
+The laptop camera is only for targeting and for the open-palm catch. With it off you still get the
+full transfer, just without the "catch it here" bit, and the page says so in its hint.
+
+The phone does not strictly need a camera either: tap the photo to grab and tap again to throw.
+Auto-release on "hand left the frame" is disabled when there is no camera, otherwise it would fire
+the throw 0.8 s after a tap-grab.
+
 ### Release paths (all three work)
 
 | what you do | result |
