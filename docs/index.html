@@ -55,6 +55,7 @@
   body.laptop .bottom{align-items:flex-start}
   body.laptop .hint{text-align:left}
   body.laptop .mini{display:block}
+  body.laptop.narrow .mini{display:none !important}
   body.laptop.nochat .mini{display:none}
 </style>
 </head>
@@ -104,13 +105,19 @@ const mcv = $('#mini'), mctx = mcv.getContext('2d');
 const pill = $('#pill'), hintEl = $('#hint'), rowEl = $('#row'), boot = $('#boot');
 
 let W = 0, H = 0, DPR = 1;
+let MINI_W = 250, MINI_H = 188;
 function fit() {
   DPR = Math.min(devicePixelRatio || 1, IS_IOS ? 1.5 : 2);
   W = innerWidth; H = innerHeight;
   cvs.width = W * DPR; cvs.height = H * DPR;
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
-  mcv.width = 250 * DPR; mcv.height = 188 * DPR;
+  /* the picture-in-picture must not eat a phone screen */
+  MINI_W = Math.round(Math.min(250, Math.max(110, W * 0.34)));
+  MINI_H = Math.round(MINI_W * 0.752);
+  mcv.width = MINI_W * DPR; mcv.height = MINI_H * DPR;
   mctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  if (miniBox) { miniBox.style.width = MINI_W + 'px'; miniBox.style.height = MINI_H + 'px'; }
+  document.body.classList.toggle('narrow', W < 700);
 }
 addEventListener('resize', () => { fit(); layoutDesk(performance.now()); });
 fit();
@@ -954,12 +961,21 @@ if (IS_LAPTOP) {
 function layoutDesk(now) {
   const n = L.desk.length;
   if (!n) return;
-  const padX = Math.max(24, W * 0.03);
-  const reserveR = (IS_LAPTOP && camOK) ? 285 : 0;   /* keep the camera PiP clear */
-  const top = 92, bottom = 96, gap = 10;
-  const availW = W - padX * 2 - reserveR;
-  const availH = H - top - bottom;
-  if (availW < 80 || availH < 80) return;
+  const padX = Math.max(14, Math.min(40, W * 0.04));
+  /* reserve room for the PiP, but never so much that a phone-sized receiver has
+     nowhere to put the grid (that was why photos never appeared on a Pixel) */
+  const reserveR = (IS_LAPTOP && camOK && W >= 700)
+    ? Math.min(MINI_W + 20, Math.max(0, W - 280))
+    : 0;
+  /* measure the real header/footer instead of guessing: on a phone the footer with
+     two buttons is far taller than 96px and ends up covering the last row */
+  const topBar = document.querySelector('.top');
+  const botBar = document.getElementById('bottom');
+  const top = Math.max(72, (topBar ? topBar.offsetHeight : 0) + 10);
+  const bottom = Math.max(84, (botBar ? botBar.offsetHeight : 0) + 12);
+  const gap = 10;
+  const availW = Math.max(120, W - padX * 2 - reserveR);
+  const availH = Math.max(120, H - top - bottom);
 
   let best = null;
   const maxCols = Math.min(n, 8);
@@ -1000,6 +1016,10 @@ function layoutDesk(now) {
 }
 
 function animItem(it, now) {
+  if (!isFinite(it.ax) || !isFinite(it.tx)) {
+    it.ax = it.x; it.ay = it.y; it.aw = it.w; it.ah = it.h;
+    it.tx = it.x; it.ty = it.y; it.tw = it.w; it.th = it.h; it.at = now;
+  }
   const k = it.at ? Math.min(1, (now - it.at) / 420) : 1;
   const e = 1 - Math.pow(1 - k, 3);
   it.x = it.ax + (it.tx - it.ax) * e;
@@ -1166,12 +1186,12 @@ function laptopFrame(c, hand, now) {
 
   /* mini camera */
   if (camOK && video && video.readyState >= 2) {
-    mctx.clearRect(0, 0, 250, 188);
-    const mc = { dx: 0, dy: 0, dw: 250, dh: 188 };
-    const s = Math.max(250 / video.videoWidth, 188 / video.videoHeight);
+    mctx.clearRect(0, 0, MINI_W, MINI_H);
+    const mc = { dx: 0, dy: 0, dw: MINI_W, dh: MINI_H };
+    const s = Math.max(MINI_W / video.videoWidth, MINI_H / video.videoHeight);
     const dw = video.videoWidth * s, dh = video.videoHeight * s;
-    mctx.save(); mctx.translate(250, 0); mctx.scale(-1, 1);
-    mctx.drawImage(video, (250 - dw) / 2, (188 - dh) / 2, dw, dh);
+    mctx.save(); mctx.translate(MINI_W, 0); mctx.scale(-1, 1);
+    mctx.drawImage(video, (MINI_W - dw) / 2, (MINI_H - dh) / 2, dw, dh);
     mctx.restore();
     if (hand) {
       mctx.save(); mctx.strokeStyle = LIME; mctx.lineWidth = 1.6;
