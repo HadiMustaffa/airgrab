@@ -47,6 +47,20 @@ laptop: its own webcam sees your palm -> photo lands where your hand is, with co
    Without this Windows silently blocks your phone from reaching the PC.
 2. Both devices on the **same Wi-Fi** (this PC: `192.168.68.2`).
 
+## Internet mode (phone on any network)
+
+```
+start-tunnel.cmd
+```
+
+Starts the relay on this laptop and publishes it with a Cloudflare quick tunnel, then opens the
+public URL. The page prints a QR for the public address, so the phone can be on mobile data, a
+guest network, anywhere. No same-Wi-Fi, no port forwarding, no NAT, and a real certificate so the
+phone shows no warning. The URL is random per run, and the tunnel dies when the window closes.
+
+Everything else is identical to local mode: your own relay carries the photos, nothing is stored
+on a third-party service.
+
 ## Every time
 
 ```

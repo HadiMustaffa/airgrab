@@ -161,8 +161,14 @@ async function buildQR() {
       qrCaption = 'IMBAS UNTUK BUKA DI TELEFON';
     } else {
       const info = await (await fetch('/api/info', { cache: 'no-store' })).json();
-      phoneURL = `${info.plain ? 'http' : 'https'}://${info.lan}:${info.port}/p`;
-      qrCaption = 'IMBAS UNTUK BUKA DI TELEFON  \u00b7  ADVANCED \u2192 PROCEED';
+      const host = location.hostname;
+      const local = host === 'localhost' || host === '127.0.0.1' || /^\d+\.\d+\.\d+\.\d+$/.test(host);
+      /* behind a tunnel the page origin is already the public URL: use it, so the QR
+         works from any network without a certificate warning */
+      phoneURL = local ? `${info.plain ? 'http' : 'https'}://${info.lan}:${info.port}/p`
+                       : `${location.origin}/p`;
+      qrCaption = local ? 'IMBAS UNTUK BUKA DI TELEFON  \u00b7  ADVANCED \u2192 PROCEED'
+                        : 'IMBAS UNTUK BUKA DI TELEFON';
     }
     if (!qrHolder) {
       qrHolder = document.createElement('div');
