@@ -92,10 +92,17 @@ before sending the release, otherwise the release could overtake the images on t
 
 ### Cameras are optional
 
-| camera on the laptop | behaviour |
+**The phone's release is the trigger.** The photo always lands by itself; you never have to show
+your hand to the laptop camera to receive it.
+
+| situation | where it lands |
 |---|---|
-| on | palm position picks where the photo lands (the magic version) |
-| off / denied / none | photos drop centre-screen 250 ms after the phone releases; no palm needed |
+| hand showing an open palm | at that palm, immediately (this is the "catch it here" flourish) |
+| no hand, camera on | centre-screen 700 ms after the release, giving a palm a moment to arrive |
+| camera off / denied / none | centre-screen 250 ms after the release |
+
+If a grab is armed but the release never arrives (phone closed, tab killed), it is dropped at
+centre after 15 s instead of hanging forever.
 
 The laptop camera is only for targeting and for the open-palm catch. With it off you still get the
 full transfer, just without the "catch it here" bit, and the page says so in its hint.
@@ -111,7 +118,7 @@ the throw 0.8 s after a tap-grab.
 | open palm at the **laptop** camera | drops at your palm — the magic one |
 | open palm at the **phone** camera | sends; laptop drops it where its own palm is, else centre |
 | just pull your hand **out of frame** on the phone | sends after 0.8 s (walking it over) |
-| no palm seen at the laptop within 2.2 s | lands centre-screen, still looks intentional |
+| no palm seen at all | lands centre-screen by itself, 700 ms after the release |
 
 ## Why pinch, not a fist
 

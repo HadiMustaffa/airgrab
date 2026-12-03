@@ -542,7 +542,7 @@ function phoneUI() {
     rowEl.innerHTML = '';
   } else if (P.state === 'thrown') {
     pill.textContent = 'DIHANTAR…'; pill.className = 'pill';
-    hintEl.innerHTML = 'Tunjukkan tapak tangan pada <b>kamera laptop</b> untuk menerimanya.';
+    hintEl.innerHTML = 'Laptop akan menerimanya secara automatik. Tapak tangan hanya untuk pilih posisi.';
     rowEl.innerHTML = '';
   } else if (P.state === 'delivered') {
     pill.textContent = 'SAMPAI ✓'; pill.className = 'pill on';
@@ -746,11 +746,9 @@ function laptopUI() {
     $('#rc').onclick = clearDesk;
   } else if (L.state === 'armed') {
     pill.textContent = 'TANGKAP!'; pill.className = 'pill on';
-    hintEl.innerHTML = camOK
-      ? (L.count > 1 ? L.count + ' gambar' : 'Ada gambar') +
-        ' dalam perjalanan. <b>Buka tapak tangan</b> di depan kamera, semuanya akan jatuh di situ.'
-      : (L.count > 1 ? L.count + ' gambar' : 'Gambar') +
-        ' dalam perjalanan, akan jatuh di tengah skrin.';
+    hintEl.innerHTML = (L.count > 1 ? L.count + ' gambar' : 'Ada gambar') +
+      ' dalam perjalanan. Ia akan diterima secara automatik' +
+      (camOK ? '. Buka tapak tangan jika mahu ia jatuh di posisi tangan.' : '.');
   } else if (L.state === 'done') {
     pill.textContent = 'DITERIMA ✓'; pill.className = 'pill on';
     hintEl.innerHTML = '';
@@ -1011,14 +1009,16 @@ function laptopFrame(c, hand, now) {
 
   /* fallback, but never yank the photo away while a hand is actually in view
      (that was the "it landed centre-screen while I was still walking over" bug) */
+  /* the phone's release is the trigger: the photo always lands by itself.
+     A hand already showing an open palm can still claim it first (that path runs above),
+     otherwise this fires after a short grace so the palm has a chance to arrive. */
   if (L.state === 'armed' && L.releasedAt) {
-    const waited = now - L.releasedAt;
-    if (!camOK) {
-      /* no camera: the phone's release is the only trigger, so drop straight away */
-      if (waited > 250) doDrop(W / 2, H * 0.46, 'nocam');
-    } else if ((!L.have && waited > 3000 && now - L.armedAt > 800) || waited > 12000) {
-      doDrop(W / 2, H * 0.46, 'centre');
-    }
+    const grace = camOK ? 700 : 250;
+    if (now - L.releasedAt > grace) doDrop(W / 2, H * 0.46, 'auto');
+  }
+  /* safety net: a grab that was armed but never released must not strand forever */
+  if (L.state === 'armed' && !L.releasedAt && now - L.armedAt > 15000) {
+    doDrop(W / 2, H * 0.46, 'timeout');
   }
 
   /* ---- draw ---- */
