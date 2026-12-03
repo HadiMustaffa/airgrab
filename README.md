@@ -80,6 +80,16 @@ Batches over 2 photos are downscaled to a 1200 px long edge at q0.82 (single pho
 so five images still cross a mobile connection quickly. The throw waits for the upload to finish
 before sending the release, otherwise the release could overtake the images on the relay.
 
+### Saving them
+
+- **Click any card** on the laptop, hover shows a save arrow, and Chrome/Edge opens a real
+  "save as" dialog so you pick the folder and filename per photo.
+- **SIMPAN SEMUA** asks for one folder and writes every photo on the desk into it.
+- Names are `airgrab-NN-YYYYMMDD-HHMMSS.jpg` (NN = order of arrival).
+- The bytes written are exactly the JPEG that arrived, not a re-encode.
+- Browsers without the File System Access API (Safari, Firefox) fall back to a normal download
+  into the Downloads folder, one file per click; the folder picker is Chrome/Edge only.
+
 ### Cameras are optional
 
 | camera on the laptop | behaviour |

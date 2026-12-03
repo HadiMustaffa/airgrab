@@ -734,10 +734,15 @@ const L = {
 function laptopUI() {
   if (L.state === 'waiting') {
     pill.textContent = camOK ? 'MENUNGGU' : 'MENUNGGU (tanpa kamera)'; pill.className = 'pill';
-    hintEl.innerHTML = camOK
-      ? 'Buka halaman ini dan biarkan kamera laptop hidup. Angkat gambar di telefon, buka tapak tangan di depan kamera ini.'
-      : 'Tiada kamera. Gambar akan jatuh di tengah skrin; kamera hanya perlu untuk menangkapnya di posisi tangan.';
-    rowEl.innerHTML = '<button class="ghost" id="rc">KOSONGKAN MEJA</button>';
+    hintEl.innerHTML = (L.desk.length
+        ? '<b>Klik mana-mana gambar</b> untuk simpan ke lokasi pilihan anda, atau <b>SIMPAN SEMUA</b>.'
+        : (camOK
+            ? 'Buka halaman ini dan biarkan kamera laptop hidup. Angkat gambar di telefon, buka tapak tangan di depan kamera ini.'
+            : 'Tiada kamera. Gambar akan jatuh di tengah skrin; kamera hanya perlu untuk menangkapnya di posisi tangan.'));
+    rowEl.innerHTML =
+      (L.desk.length ? '<button class="ghost" id="sa">SIMPAN SEMUA</button>' : '') +
+      '<button class="ghost" id="rc">KOSONGKAN MEJA</button>';
+    if (L.desk.length) $('#sa').onclick = saveAll;
     $('#rc').onclick = clearDesk;
   } else if (L.state === 'armed') {
     pill.textContent = 'TANGKAP!'; pill.className = 'pill on';
@@ -772,16 +777,130 @@ async function laptopPoll() {
   setTimeout(laptopPoll, 130);
 }
 
-let limgs = [];            /* the incoming batch */
+let limgs = [];            /* incoming batch: [{img, url}] - url kept so saving uses the exact bytes */
+let deskSeq = 0;
 function setPhotoDual(urls) {
   const list = Array.isArray(urls) ? urls : [urls];
   return Promise.all(list.map(u => new Promise(res => {
     const im = new Image();
-    im.onload = () => res(im); im.onerror = () => res(null); im.src = u;
-  }))).then(imgs => { limgs = imgs.filter(Boolean); return limgs.length > 0; });
+    im.onload = () => res({ img: im, url: u });
+    im.onerror = () => res(null);
+    im.src = u;
+  }))).then(list => { limgs = list.filter(Boolean); return limgs.length > 0; });
 }
 
 const MAX_PHOTOS = 24;
+
+/* ---------------------------------------------------------------- saving
+   Chrome/Edge desktop can ask "where do you want this" for real, through the
+   File System Access API. Everything else falls back to a normal download. */
+let toastEl = null, toastTimer = 0;
+function toast(msg) {
+  if (!toastEl) {
+    toastEl = document.createElement('div');
+    toastEl.style.cssText =
+      'position:fixed;left:50%;bottom:26px;transform:translateX(-50%);' +
+      'background:rgba(200,255,46,.14);border:1px solid rgba(200,255,46,.5);color:#c8ff2e;' +
+      'font:700 13px system-ui;padding:10px 16px;border-radius:999px;' +
+      'backdrop-filter:blur(8px);z-index:30;pointer-events:none;opacity:0;' +
+      'transition:opacity .25s;max-width:70vw;text-align:center';
+    document.body.appendChild(toastEl);
+  }
+  toastEl.textContent = msg;
+  toastEl.style.opacity = '1';
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { toastEl.style.opacity = '0'; }, 2600);
+}
+
+function saveName(it) {
+  const d = new Date(it.savedAt || Date.now());
+  const p = n => String(n).padStart(2, '0');
+  const stamp = `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}` +
+                `-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+  return `airgrab-${String(it.n || 1).padStart(2, '0')}-${stamp}.jpg`;
+}
+
+async function blobOf(it) {
+  if (it.src) {
+    try { const r = await fetch(it.src); const b = await r.blob(); if (b.size) return b; } catch (e) {}
+  }
+  const c = document.createElement('canvas');
+  c.width = it.img.naturalWidth; c.height = it.img.naturalHeight;
+  c.getContext('2d').drawImage(it.img, 0, 0);
+  return await new Promise(r => c.toBlob(r, 'image/jpeg', 0.92));
+}
+
+async function saveOne(it) {
+  if (!it) return false;
+  const name = saveName(it);
+  const blob = await blobOf(it);
+  if (window.showSaveFilePicker) {
+    try {
+      const handle = await window.showSaveFilePicker({
+        suggestedName: name,
+        types: [{ description: 'Imej JPEG', accept: { 'image/jpeg': ['.jpg', '.jpeg'] } }],
+      });
+      const w = await handle.createWritable();
+      await w.write(blob);
+      await w.close();
+      toast('Disimpan: ' + handle.name);
+      return true;
+    } catch (e) {
+      if (e && e.name === 'AbortError') return false;   /* user cancelled the dialog */
+    }
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  toast('Dimuat turun: ' + name);
+  return true;
+}
+
+async function saveAll() {
+  if (!L.desk.length) return;
+  if (window.showDirectoryPicker) {
+    try {
+      const dir = await window.showDirectoryPicker({ mode: 'readwrite', id: 'airgrab' });
+      let n = 0;
+      for (const it of L.desk) {
+        const fh = await dir.getFileHandle(saveName(it), { create: true });
+        const w = await fh.createWritable();
+        await w.write(await blobOf(it)); await w.close();
+        n++;
+      }
+      toast(n + ' gambar disimpan dalam folder ' + dir.name);
+      return;
+    } catch (e) {
+      if (e && e.name === 'AbortError') return;
+    }
+  }
+  for (const it of L.desk) await saveOne(it);   /* no folder picker: one dialog per file */
+}
+
+/* hover + click on a card -> save that one image */
+let hoverIdx = -1;
+function deskHit(x, y) {
+  for (let i = L.desk.length - 1; i >= 0; i--) {
+    const d = L.desk[i];
+    if (x >= d.x && x <= d.x + d.w && y >= d.y && y <= d.y + d.h) return i;
+  }
+  return -1;
+}
+if (IS_LAPTOP) {
+  cvs.addEventListener('pointermove', e => {
+    const r = cvs.getBoundingClientRect();
+    hoverIdx = deskHit(e.clientX - r.left, e.clientY - r.top);
+    cvs.style.cursor = hoverIdx >= 0 ? 'pointer' : 'default';
+  });
+  cvs.addEventListener('pointerleave', () => { hoverIdx = -1; cvs.style.cursor = 'default'; });
+  cvs.addEventListener('pointerdown', e => {
+    const r = cvs.getBoundingClientRect();
+    const i = deskHit(e.clientX - r.left, e.clientY - r.top);
+    if (i >= 0) saveOne(L.desk[i]);
+  });
+}
 
 /* Lay every received photo out on a grid that fits the whole desk: search the column count
    that maximises the total displayed area, then contain each photo in its cell. */
@@ -853,13 +972,15 @@ async function doDrop(x, y, where) {
   await NET.drop(where);
 
   /* the whole batch lands at the palm point, one after another, then the desk re-flows */
-  batch.forEach((im, i) => {
+  batch.forEach((entry, i) => {
     setTimeout(() => {
+      const im = entry.img;
       const w0 = Math.min(W, H) * 0.15;
       const h0 = w0 * (im.naturalHeight / im.naturalWidth);
       const ox = (i - (batch.length - 1) / 2) * 12;
       L.desk.push({
-        img: im, born: performance.now(), iw: im.naturalWidth, ih: im.naturalHeight,
+        img: im, src: entry.url, n: ++deskSeq, born: performance.now(), savedAt: Date.now(),
+        iw: im.naturalWidth, ih: im.naturalHeight,
         x: px - w0 / 2 + ox, y: py - h0 / 2 + Math.abs(ox) * 0.35, w: w0, h: h0,
         tx: px - w0 / 2 + ox, ty: py - h0 / 2 + Math.abs(ox) * 0.35, tw: w0, th: h0,
       });
@@ -925,22 +1046,23 @@ function laptopFrame(c, hand, now) {
     ctx.restore();
   }
 
-  /* desk photos: uniform cards on a grid, each photo contained inside its card
-     (oldest first, so the newest lands on top) */
-  for (const d of L.desk) {
+  /* desk cards: uniform grid, photo contained inside, click one to save it */
+  L.desk.forEach((d, di) => {
     const e = animItem(d, now);
     const r = Math.max(8, Math.min(16, Math.min(d.w, d.h) * 0.06));
     const pad = Math.max(6, Math.min(14, Math.min(d.w, d.h) * 0.05));
+    const hot = di === hoverIdx;
     ctx.save();
     ctx.globalAlpha = 0.35 + 0.65 * Math.min(1, e * 1.6);
     ctx.shadowColor = 'rgba(0,0,0,.7)';
-    ctx.shadowBlur = 16 + 14 * (1 - e);
+    ctx.shadowBlur = 16 + 14 * (1 - e) + (hot ? 18 : 0);
     ctx.shadowOffsetY = 6 + 10 * (1 - e);
     roundRect(ctx, d.x, d.y, d.w, d.h, r);
-    ctx.fillStyle = 'rgba(255,255,255,.055)'; ctx.fill();
+    ctx.fillStyle = hot ? 'rgba(255,255,255,.10)' : 'rgba(255,255,255,.055)';
+    ctx.fill();
     ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
-    ctx.strokeStyle = 'rgba(255,255,255,.10)'; ctx.lineWidth = 1; ctx.stroke();
-    /* the photo itself, aspect preserved, centred in the card */
+    ctx.strokeStyle = hot ? 'rgba(200,255,46,.75)' : 'rgba(255,255,255,.10)';
+    ctx.lineWidth = hot ? 1.6 : 1; ctx.stroke();
     const iw = d.iw || d.img.naturalWidth, ih = d.ih || d.img.naturalHeight;
     const sc = Math.min((d.w - pad * 2) / iw, (d.h - pad * 2) / ih);
     if (sc > 0) {
@@ -949,14 +1071,33 @@ function laptopFrame(c, hand, now) {
                Math.max(4, r - 4));
     }
     ctx.restore();
-    if (d === L.desk[L.desk.length - 1] && e < 0.999) {
+
+    /* hover chip: a save arrow, so it is obvious a card can be written to disk */
+    if (hot) {
+      const cs = 30, cx = d.x + d.w - cs - 8, cy = d.y + 8;
+      ctx.save();
+      ctx.shadowColor = 'rgba(0,0,0,.8)'; ctx.shadowBlur = 12;
+      ctx.fillStyle = 'rgba(200,255,46,.95)';
+      roundRect(ctx, cx, cy, cs, cs, 9); ctx.fill();
+      ctx.shadowBlur = 0;
+      ctx.strokeStyle = '#07120c'; ctx.lineWidth = 2.6; ctx.lineCap = 'round';
+      const mx = cx + cs / 2;
+      ctx.beginPath();
+      ctx.moveTo(mx, cy + 7); ctx.lineTo(mx, cy + cs - 9);
+      ctx.moveTo(mx - 6.5, cy + cs - 15); ctx.lineTo(mx, cy + cs - 8.5);
+      ctx.moveTo(mx + 6.5, cy + cs - 15); ctx.lineTo(mx, cy + cs - 8.5);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    if (di === L.desk.length - 1 && e < 0.999) {
       ctx.save();
       ctx.strokeStyle = `rgba(200,255,46,${0.85 * (1 - e)})`;
       ctx.lineWidth = 2; ctx.shadowColor = LIME; ctx.shadowBlur = 20;
       roundRect(ctx, d.x - 3, d.y - 3, d.w + 6, d.h + 6, r + 3); ctx.stroke();
       ctx.restore();
     }
-  }
+  });
 
   /* drop halo while armed */
   if (L.state === 'armed') {
@@ -1142,6 +1283,12 @@ window.__airgrab = {
   palm: (x, y) => { L.state = 'armed'; L.pos = { x, y }; L.have = true; L.openSince = performance.now() - 400; doDrop(x, y, 'palm'); },
   dropCentre: () => { L.state = 'armed'; doDrop(W / 2, H * 0.46, 'centre'); },
   clear: clearDesk,
+  hitTest: (x, y) => deskHit(x, y),
+  fileName: (i) => saveName(L.desk[i] || {}),
+  deskItem: (i) => { const d = L.desk[i] || {}; return { n: d.n, savedAt: d.savedAt, hasSrc: !!d.src }; },
+  saveIndex: (i) => saveOne(L.desk[i]).then(ok => ok),
+  saveAllTest: () => saveAll().then(() => 'done'),
+  blobSize: async (i) => (await blobOf(L.desk[i])).size,
   seedDesk: (n = 8) => {
     L.desk = [];
     for (let i = 0; i < n; i++) {
@@ -1154,6 +1301,7 @@ window.__airgrab = {
       g.fillText(String(i + 1), 40, 160);
       const im = new Image(); im.src = c.toDataURL('image/jpeg', 0.8);
       L.desk.push({ img: im, iw: c.width, ih: c.height, born: performance.now(),
+                    savedAt: Date.now(), n: ++deskSeq,
                     x: W / 2, y: H / 2, w: 60, h: 45, tx: W / 2, ty: H / 2, tw: 60, th: 45 });
     }
     if (L.desk.length > MAX_PHOTOS) L.desk.splice(0, L.desk.length - MAX_PHOTOS);
