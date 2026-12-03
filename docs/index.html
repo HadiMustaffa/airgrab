@@ -156,7 +156,8 @@ let qrImg = null, phoneURL = '', qrCaption = '', qrHolder = null;
 async function buildQR() {
   try {
     if (MODE === 'peer') {
-      phoneURL = `${location.origin}${location.pathname}?m=p#${T.code}`;
+      /* query string, not a #fragment: plenty of QR scanners / in-app browsers drop the hash */
+      phoneURL = `${location.origin}${location.pathname}?m=p&c=${T.code}`;
       qrCaption = 'IMBAS UNTUK BUKA DI TELEFON';
     } else {
       const info = await (await fetch('/api/info', { cache: 'no-store' })).json();
@@ -392,11 +393,12 @@ const T = {
 };
 const connEl = $('#conn');
 
-function setConn(ok) {
+function setConn(ok, label) {
   T.connected = ok;
   connEl.style.display = MODE === 'peer' ? '' : 'none';
-  connEl.textContent = ok ? 'TERHUBUNG' : (IS_LAPTOP ? 'TIADA TELEFON' : 'MENCARI LAPTOP');
-  connEl.className = 'pill' + (ok ? ' on' : '');
+  connEl.textContent = label || (ok ? 'TERHUBUNG'
+    : (IS_LAPTOP ? 'TIADA TELEFON' : 'MENCARI TELEFON LAPTOP'));
+  connEl.className = 'pill' + (ok ? ' on' : (label ? ' warn' : ''));
 }
 function newCode() {
   const A = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; let out = '';
@@ -425,6 +427,11 @@ async function startPeerHost() {
   const peer = new Peer('airgrab-' + T.code, { debug: 0 });
   T.peer = peer;
   peer.on('open', () => { setConn(false); buildQR(); });
+  /* if the broker never answers, say so instead of quietly waiting for a phone */
+  setTimeout(() => {
+    if (!peer.open) setConn(false, 'BROKER GAGAL');
+    else if (!T.connected && !T.conn) setConn(false);
+  }, 10000);
   peer.on('connection', c => {
     T.conn = c;
     c.on('open', () => { setConn(true); pushState(); });
@@ -447,6 +454,36 @@ async function startPeerHost() {
   });
   peer.on('disconnected', () => { try { peer.reconnect(); } catch (e) {} });
 }
+function showCodeEntry(msg) {
+  pill.textContent = 'TIADA KOD'; pill.className = 'pill warn';
+  hintEl.innerHTML = (msg ? msg + '<br>' : '') +
+    'Taip <b>4 huruf</b> yang tertera di bawah QR pada skrin laptop.';
+  rowEl.innerHTML =
+    '<input id="cin" maxlength="4" autocapitalize="characters" spellcheck="false" ' +
+    'placeholder="CODE" style="width:104px;padding:13px;border-radius:14px;' +
+    'border:1px solid rgba(255,255,255,.25);background:rgba(255,255,255,.07);color:#eaf2f6;' +
+    'font:800 19px ui-monospace,monospace;letter-spacing:.2em;text-align:center;' +
+    'text-transform:uppercase;pointer-events:auto">' +
+    '<button id="cgo">SAMBUNG</button>';
+  const el = $('#cin');
+  el.oninput = () => { el.value = el.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4); };
+  el.onkeydown = e => { if (e.key === 'Enter') go(); };
+  $('#cgo').onclick = go;
+  try { el.focus(); } catch (e) {}
+  function go() {
+    const c = (el.value || '').trim().toUpperCase();
+    if (c.length !== 4) { toast('Kod mesti 4 huruf'); return; }
+    rowEl.innerHTML = ''; hintEl.innerHTML = 'Menyambung ke ' + c + '…';
+    joinPeer(c);
+  }
+}
+
+function codeFromUrl() {
+  const fromQuery = (Q.get('c') || '').trim().toUpperCase();
+  const fromHash = (location.hash || '').replace('#', '').trim().toUpperCase();
+  const c = fromQuery || fromHash;
+  return /^[A-Z0-9]{4}$/.test(c) ? c : '';
+}
 async function joinPeer(code) {
   MODE = 'peer'; T.code = code;
   await loadPeerJS();
@@ -456,7 +493,7 @@ async function joinPeer(code) {
   peer.on('open', () => {
     const c = peer.connect('airgrab-' + code, { reliable: true });
     T.conn = c;
-    c.on('open', () => setConn(true));
+    c.on('open', () => { setConn(true); phoneUI(); });
     c.on('data', d => {
       if (d.t !== 'state') return;
       T.state.seq = d.seq || 0;
@@ -467,7 +504,13 @@ async function joinPeer(code) {
     c.on('close', () => setConn(false));
     c.on('error', () => setConn(false));
   });
-  peer.on('error', () => setConn(false));
+  peer.on('error', e => {
+    const t = (e && e.type) || '';
+    if (t === 'peer-unavailable') {
+      setConn(false, 'KOD TIDAK DIJUMPAI');
+      showCodeEntry('Kod tidak dijumpai. Pastikan laptop masih membuka halaman ini.');
+    } else setConn(false, 'RANGKAIAN GAGAL');
+  });
   peer.on('disconnected', () => { try { peer.reconnect(); } catch (e) {} });
 }
 
@@ -501,7 +544,7 @@ const NET = {
 
 async function initTransport() {
   if (Q.get('peer') === '1') {          /* force peer mode for testing */
-    if (IS_LAPTOP) await startPeerHost(); else await joinPeer((location.hash || '').replace('#', '').toUpperCase());
+    if (IS_LAPTOP) await startPeerHost(); else await joinPeer(codeFromUrl());
     return;
   }
   try {
@@ -509,7 +552,7 @@ async function initTransport() {
     if (r.ok) { MODE = 'relay'; return; }
   } catch (e) {}
   if (IS_LAPTOP) await startPeerHost();
-  else await joinPeer((location.hash || '').replace('#', '').toUpperCase());
+  else await joinPeer(codeFromUrl());
 }
 
 /* ================================================================ PHONE */
@@ -1244,10 +1287,7 @@ requestAnimationFrame(loop);
       if (T.code || MODE === 'relay') buildQR();
     } else {
       phoneUI();
-      if (MODE === 'peer' && !T.code) {
-        pill.textContent = 'TIADA KOD'; pill.className = 'pill warn';
-        hintEl.innerHTML = 'Buka melalui <b>QR kod</b> yang tertera pada skrin laptop.';
-      }
+      if (MODE === 'peer' && !T.code) showCodeEntry();
     }
     boot.classList.add('gone');
     if (P.state !== 'empty') phoneUI();
@@ -1268,7 +1308,7 @@ requestAnimationFrame(loop);
 window.__airgrab = {
   state: () => ({ mode: IS_LAPTOP ? 'laptop' : 'phone', camOK, modelReady,
                   phone: P.state, laptop: L.state, desk: L.desk.length, parts: parts.length,
-                  transport: MODE, code: T.code, connected: T.connected,
+                  transport: MODE, code: T.code, connected: T.connected, qrUrl: phoneURL,
                   fps, detFps, foundPct, pinch: +PINCH.toFixed(2),
                   deskRects: L.desk.map(d => [Math.round(d.x), Math.round(d.y),
                                               Math.round(d.w), Math.round(d.h)]),
