@@ -1,0 +1,869 @@
+<!doctype html>
+<html lang="ms">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+<meta name="theme-color" content="#07090c" />
+<title>POTONG — hiris buah dengan tangan</title>
+<style>
+  :root{
+    --lime:#c8ff2e;
+    --cyan:#39e0ff;
+    --hot:#ff3b6b;
+    --ink:#07090c;
+    --fg:#eaf2f6;
+    --dim:#8fa3ad;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;height:100%;overflow:hidden;background:var(--ink);color:var(--fg);
+    font-family:-apple-system,"Segoe UI",system-ui,sans-serif;overscroll-behavior:none}
+  #stage{display:block;width:100vw;height:100vh;touch-action:none;cursor:crosshair}
+
+  .hud{position:fixed;inset:0;pointer-events:none}
+  .topline{position:absolute;top:0;left:0;right:0;padding:calc(env(safe-area-inset-top) + 12px) 16px 14px;
+    display:flex;align-items:center;gap:8px;
+    background:linear-gradient(180deg,rgba(7,9,12,.9),rgba(7,9,12,0))}
+  .brand{font-weight:800;letter-spacing:.16em;font-size:12px;color:var(--dim)}
+  .brand i{color:var(--lime);font-style:normal}
+  .grow{flex:1}
+  .pill{font-size:12px;font-weight:800;letter-spacing:.05em;padding:7px 12px;border-radius:999px;
+    background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12);
+    backdrop-filter:blur(8px);white-space:nowrap;color:var(--dim)}
+  .pill.score{font-size:15px;color:var(--fg);min-width:52px;text-align:center}
+  .pill.lives{color:var(--hot);letter-spacing:.16em;font-size:13px}
+  .pill.on{background:rgba(200,255,46,.14);border-color:rgba(200,255,46,.5);color:var(--lime)}
+  .pill.tap{pointer-events:auto;cursor:pointer}
+  .botline{position:absolute;left:0;right:0;bottom:0;padding:14px 16px calc(env(safe-area-inset-bottom) + 16px);
+    text-align:center;background:linear-gradient(0deg,rgba(7,9,12,.9),rgba(7,9,12,0))}
+  .hint{font-size:12.5px;color:var(--dim);line-height:1.5;max-width:52ch;margin:0 auto}
+  .hint b{color:var(--fg)}
+
+  .sheet{position:fixed;inset:0;z-index:6;display:flex;align-items:center;justify-content:center;
+    padding:24px;background:radial-gradient(circle at 50% 40%,rgba(7,9,12,.55),rgba(7,9,12,.94));
+    backdrop-filter:blur(3px);transition:opacity .3s}
+  .sheet.gone{opacity:0;pointer-events:none}
+  .card{max-width:440px;text-align:center}
+  .kicker{font-size:10.5px;letter-spacing:.3em;color:var(--dim);font-weight:700;margin-bottom:10px}
+  h1{font-size:clamp(46px,9vw,86px);line-height:.92;margin:0 0 16px;letter-spacing:-.02em;font-weight:900}
+  h1 span{color:var(--lime);text-shadow:0 0 34px rgba(200,255,46,.45)}
+  .card p{font-size:14.5px;line-height:1.6;color:#c2d1d9;margin:0 0 22px}
+  .card p b{color:#fff}
+  button{font:inherit;font-weight:800;letter-spacing:.06em;padding:16px 34px;border-radius:16px;
+    border:1px solid rgba(200,255,46,.5);color:var(--lime);cursor:pointer;pointer-events:auto;
+    background:linear-gradient(180deg,rgba(200,255,46,.22),rgba(200,255,46,.07));
+    box-shadow:0 14px 40px rgba(0,0,0,.55),0 0 0 0 rgba(200,255,46,.4);
+    transition:transform .12s,box-shadow .25s}
+  button:active{transform:scale(.96)}
+  .sub{margin-top:14px;font-size:11.5px;color:var(--dim);letter-spacing:.04em}
+  .big{font-size:clamp(64px,13vw,120px);font-weight:900;line-height:1;color:#fff;margin:4px 0 6px;
+    letter-spacing:-.03em}
+  .big em{font-style:normal;color:var(--hot)}
+  .rowm{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;justify-items:center;
+    margin:18px 0 22px;font-size:11px;letter-spacing:.18em;color:var(--dim)}
+  .rowm b{display:block;font-size:26px;letter-spacing:0;color:var(--fg);margin-top:4px;font-weight:900}
+  .diag{position:fixed;left:12px;bottom:12px;z-index:5;font:600 11px ui-monospace,monospace;
+    color:var(--lime);background:rgba(0,0,0,.55);padding:8px 10px;border-radius:8px;display:none;line-height:1.6}
+  @media (max-width:560px){ .pill.best{display:none} .brand{display:none} }
+</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+
+<div class="hud">
+  <div class="topline">
+    <div class="brand">PO<i>TONG</i></div>
+    <div class="grow"></div>
+    <div class="pill lives" id="lives">♥♥♥</div>
+    <div class="pill score" id="score">0</div>
+    <div class="pill best" id="best">REKOD 0</div>
+    <div class="pill" id="cam">MEMUAT…</div>
+  </div>
+  <div class="botline">
+    <div class="hint" id="hint">Hiris buah dengan <b>hujung jari</b> — atau <b>klik &amp; seret</b>.</div>
+  </div>
+</div>
+
+<div class="sheet" id="start">
+  <div class="card">
+    <div class="kicker">AIRGRAB PRESENTS</div>
+    <h1>PO<span>TONG</span></h1>
+    <p>Buah dilambung dari bawah. Hiris dengan <b>hujung jari telunjuk</b> depan kamera —
+       gerakan mesti <b>laju</b>, lambat tak kena. Jangan sentuh bom.</p>
+    <button id="go">MULA</button>
+    <div class="sub">3 nyawa · bom mula muncul selepas 6 potongan</div>
+  </div>
+</div>
+
+<div class="sheet gone" id="over">
+  <div class="card">
+    <div class="kicker" id="overkill">TAMAT</div>
+    <div class="big" id="finalscore">0</div>
+    <div class="rowm">
+      <div>REKOD<b id="finalbest">0</b></div>
+      <div>POTONGAN<b id="finalcuts">0</b></div>
+      <div>COMBO<b id="finalcombo">0</b></div>
+    </div>
+    <button id="again">CUBA LAGI</button>
+    <div class="sub">atau tekan <b>Space</b></div>
+  </div>
+</div>
+
+<div class="diag" id="diag"></div>
+
+<script type="module">
+import { FilesetResolver, HandLandmarker } from './vendor/vision_bundle.mjs';
+
+/* ---------------------------------------------------------------- setup */
+const Q = new URLSearchParams(location.search);
+const NOCAM = Q.has('nocam') || Q.get('cam') === '0';
+const DIAG = Q.has('diag');
+const IS_IOS = /iPhone|iPad|iPod/.test(navigator.userAgent)
+  || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+const $ = s => document.querySelector(s);
+const cvs = $('#stage'), ctx = cvs.getContext('2d');
+const elScore = $('#score'), elBest = $('#best'), elLives = $('#lives'), elCam = $('#cam');
+const elDiag = $('#diag'), elHint = $('#hint');
+const sheetStart = $('#start'), sheetOver = $('#over');
+
+let W = 0, H = 0, DPR = 1, SC = 1;
+function fit() {
+  DPR = Math.min(devicePixelRatio || 1, IS_IOS ? 1.5 : 2);
+  W = innerWidth; H = innerHeight;
+  cvs.width = Math.round(W * DPR); cvs.height = Math.round(H * DPR);
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  SC = Math.min(2.2, Math.max(0.6, Math.min(W, H) / 800));
+}
+addEventListener('resize', fit);
+fit();
+
+const LIME = '#c8ff2e', CYAN = '#39e0ff', HOT = '#ff3b6b';
+const G = 2050;                    /* px/s^2, scaled by SC */
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const rand = (a, b) => a + Math.random() * (b - a);
+const pick = a => a[(Math.random() * a.length) | 0];
+
+/* ---------------------------------------------------------------- audio */
+let AC = null, MUTE = localStorage.getItem('potong.mute') === '1';
+function ac() {
+  if (!AC) AC = new (window.AudioContext || window.webkitAudioContext)();
+  if (AC.state === 'suspended') AC.resume();
+  return AC;
+}
+function tone(type, f0, f1, dur, vol, filt) {
+  if (MUTE) return;
+  try {
+    const a = ac(), t = a.currentTime;
+    const o = a.createOscillator(), g = a.createGain();
+    o.type = type;
+    o.frequency.setValueAtTime(f0, t);
+    o.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t + dur);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(vol, t + Math.min(0.05, dur * 0.3));
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    let node = o;
+    if (filt) {
+      const f = a.createBiquadFilter();
+      f.type = 'bandpass'; f.frequency.value = filt; f.Q.value = 2.4;
+      node = o.connect(f);
+    }
+    node.connect(g).connect(a.destination);
+    o.start(t); o.stop(t + dur + 0.02);
+  } catch {}
+}
+function sfxSlice() { tone('sawtooth', 1500, 260, 0.16, 0.055, 1400); tone('triangle', 2400, 900, 0.1, 0.03); }
+function sfxBomb() { if (MUTE) return; try {
+  const a = ac(), t = a.currentTime;
+  const o = a.createOscillator(), g = a.createGain();
+  o.type = 'sine'; o.frequency.setValueAtTime(150, t);
+  o.frequency.exponentialRampToValueAtTime(28, t + 0.7);
+  g.gain.setValueAtTime(0.42, t); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.75);
+  o.connect(g).connect(a.destination); o.start(t); o.stop(t + 0.8);
+} catch {} }
+function sfxCombo(n) {
+  const base = [523, 659, 784, 988][Math.min(3, n - 2)];
+  tone('triangle', base, base * 1.5, 0.18, 0.06);
+}
+function sfxEnd() { tone('sawtooth', 420, 70, 0.7, 0.09, 700); }
+
+/* ---------------------------------------------------------------- hand model */
+let lm = null, video = null, camOK = false, modelReady = false, lastTs = 0, lastDetect = 0;
+let fps = 0, detFps = 0, foundPct = 0;
+
+async function initModel() {
+  const fileset = await FilesetResolver.forVisionTasks('./vendor/wasm');
+  const opts = delegate => ({
+    baseOptions: { modelAssetPath: './vendor/hand_landmarker.task', delegate },
+    runningMode: 'VIDEO',
+    numHands: 1,
+    minHandDetectionConfidence: 0.4,
+    minHandPresenceConfidence: 0.4,
+    minTrackingConfidence: 0.4,
+  });
+  try { lm = await HandLandmarker.createFromOptions(fileset, opts('GPU')); }
+  catch (e) { lm = await HandLandmarker.createFromOptions(fileset, opts('CPU')); }
+  modelReady = true;
+  pillCam();
+}
+
+async function initCam() {
+  video = document.createElement('video');
+  video.playsInline = true; video.muted = true; video.autoplay = true;
+  video.setAttribute('playsinline', ''); video.setAttribute('webkit-playsinline', '');
+  /* iOS will not decode a detached video element - keep it attached and invisible */
+  video.style.cssText = 'position:fixed;left:0;top:0;width:2px;height:2px;opacity:.01;' +
+                        'pointer-events:none;z-index:-1';
+  document.body.appendChild(video);
+
+  const want = IS_IOS
+    ? { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }
+    : { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } };
+  const st = await navigator.mediaDevices.getUserMedia({ video: want, audio: false });
+  video.srcObject = st;
+  await video.play().catch(() => {});
+  camOK = true;
+  pillCam();
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && video && video.paused) video.play().catch(() => {});
+  });
+  let lastT = -1, stuck = 0;
+  setInterval(() => {
+    if (!video || video.readyState < 2) return;
+    if (video.currentTime === lastT) { if (++stuck >= 3) { video.play().catch(() => {}); stuck = 0; } }
+    else { lastT = video.currentTime; stuck = 0; }
+  }, 700);
+}
+
+function pillCam() {
+  if (NOCAM) { elCam.textContent = 'TANPA KAMERA'; elCam.className = 'pill'; return; }
+  if (!modelReady) { elCam.textContent = 'MEMUAT MODEL…'; elCam.className = 'pill'; return; }
+  if (camOK) { elCam.textContent = 'TANGAN AKTIF'; elCam.className = 'pill on'; return; }
+  elCam.textContent = 'GUNA MOUSE'; elCam.className = 'pill';
+}
+
+/* finger extension + pinch, scale-invariant (same test as AirGrab) */
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+const FINGERS = [[8, 6], [12, 10], [16, 14], [20, 18]];
+function readHand(pts) {
+  const wrist = pts[0], size = Math.max(dist(pts[0], pts[9]), 1e-4);
+  let open = 0;
+  for (const [tip, pip] of FINGERS) {
+    if (dist(pts[tip], wrist) / size > dist(pts[pip], wrist) / size * 1.06) open++;
+  }
+  return { pts, open, size, pinch: dist(pts[4], pts[8]) / size };
+}
+
+/* cover-fit video -> screen, mirrored */
+function cover(vw, vh) {
+  const s = Math.max(W / vw, H / vh);
+  const dw = vw * s, dh = vh * s;
+  return { dx: (W - dw) / 2, dy: (H - dh) / 2, dw, dh };
+}
+function toScreen(p, c) {
+  return { x: c.dx + (1 - p.x) * c.dw, y: c.dy + p.y * c.dh };
+}
+
+/* ---------------------------------------------------------------- fruit */
+const KINDS = [
+  { glyph: '🍉', c1: '#2f9e44', c2: '#8ce99a', juice: '#ff5c7a' },
+  { glyph: '🍊', c1: '#f08c00', c2: '#ffc078', juice: '#ffa94d' },
+  { glyph: '🍎', c1: '#c92a3a', c2: '#ff8787', juice: '#ff6b6b' },
+  { glyph: '🍋', c1: '#e6b800', c2: '#ffe066', juice: '#ffe066' },
+  { glyph: '🥝', c1: '#4f772d', c2: '#a9e34b', juice: '#b2f2bb' },
+  { glyph: '🍇', c1: '#7048a8', c2: '#b197fc', juice: '#c0a5ff' },
+  { glyph: '🍑', c1: '#e8590c', c2: '#ffc9a3', juice: '#ffb38a' },
+];
+const BOMB = { glyph: '💣', c1: '#23282f', c2: '#4a525c', juice: '#ff9f1c', bomb: true };
+
+const S = {
+  phase: 'idle',          // idle | play | dying | over
+  score: 0, lives: 3, cuts: 0,
+  best: +(localStorage.getItem('potong.best') || 0),
+  bestCombo: 0, combo: 0, comboT: 0,
+  fruits: [], pieces: [], parts: [], pops: [],
+  spawnT: 0.9, waveN: 0,
+  shake: 0, flash: 0, deathT: 0, why: '',
+  toast: '', toastT: 0,
+};
+
+const MIN_SPEED_CAM = 470;   /* px/s at SC 1 - a deliberate swipe, not a hover */
+const MIN_SPEED_MOUSE = 210;
+
+function radius() { return rand(36, 50) * SC; }
+
+function spawnFruit(kind, x, y) {
+  const k = kind || pick(KINDS);
+  const bomb = k.bomb;
+  const r = (bomb ? rand(30, 36) : rand(36, 50)) * SC;
+  const sx = x != null ? x : rand(W * 0.12, W * 0.88);
+  const sy = y != null ? y : H + r;
+  /* pick a launch speed that tops out between 8% and 44% of the screen height */
+  const apexY = rand(H * 0.08, H * 0.44);
+  const vy = -Math.sqrt(2 * (G * SC) * Math.max(60, sy - apexY));
+  const flyT = 2 * Math.abs(vy) / (G * SC);
+  const vx = ((W / 2 - sx) / flyT) * rand(0.35, 0.9);
+  const f = { k, x: sx, y: sy, vx, vy, r, rot: rand(-0.2, 0.2), vr: rand(-0.9, 0.9),
+              sliced: false, born: performance.now(), fuse: rand(0, 6.28) };
+  S.fruits.push(f);
+  return f;
+}
+
+function spawnWave() {
+  const n = 1 + Math.min(2, Math.floor(S.score / 9));
+  const gapT = rand(0.16, 0.34);
+  for (let i = 0; i < n; i++) {
+    setTimeout(() => {
+      if (S.phase !== 'play') return;
+      const bombChance = S.score < 6 ? 0 : Math.min(0.24, 0.07 + (S.score - 6) * 0.006);
+      spawnFruit(Math.random() < bombChance ? BOMB : null);
+    }, i * gapT * 1000);
+  }
+  const base = clamp(1.85 - S.score * 0.028, 0.62, 1.85);
+  S.spawnT = base * rand(0.78, 1.15);
+}
+
+/* ---------------------------------------------------------------- blade */
+const trail = [];            /* [{x,y,t}] newest last */
+let bladeHave = false, bladeX = 0, bladeY = 0, bladeSpeed = 0, bladeT = 0;
+let hadHandAt = 0;
+
+function bladeReset() { trail.length = 0; bladeHave = false; bladeSpeed = 0; }
+
+/* feed a blade sample and slice along the segment from the previous sample */
+function feedBlade(x, y, t, minSpeed) {
+  const now = t == null ? performance.now() : t;
+  const gap = now - bladeT;
+  bladeT = now;
+
+  if (!bladeHave || gap > 220) {           /* (re)acquire: seed only, never slice a jump */
+    bladeHave = true; bladeX = x; bladeY = y;
+    trail.push({ x, y, t: now });
+    return 0;
+  }
+  const dt = Math.max(0.008, gap / 1000);
+  const d = Math.hypot(x - bladeX, y - bladeY);
+  const spd = d / dt;
+  bladeSpeed = bladeSpeed ? bladeSpeed + (spd - bladeSpeed) * 0.5 : spd;
+
+  const x0 = bladeX, y0 = bladeY;
+  bladeX = x; bladeY = y;
+  trail.push({ x, y, t: now });
+
+  /* keep the trail short: 12 samples / 200 ms */
+  while (trail.length > 12) trail.shift();
+  while (trail.length && now - trail[0].t > 200) trail.shift();
+
+  if (bladeSpeed < (minSpeed == null ? MIN_SPEED_CAM * SC : minSpeed)) return 0;
+  /* a tiny move is a hover, not a cut */
+  if (d < 9 * SC) return 0;
+  return sliceSegment(x0, y0, x, y);
+}
+
+function segDist(px, py, x0, y0, x1, y1) {
+  const dx = x1 - x0, dy = y1 - y0;
+  const L = dx * dx + dy * dy;
+  let t = L ? ((px - x0) * dx + (py - y0) * dy) / L : 0;
+  t = clamp(t, 0, 1);
+  return Math.hypot(px - (x0 + t * dx), py - (y0 + t * dy));
+}
+
+function sliceSegment(x0, y0, x1, y1) {
+  if (S.phase !== 'play') return 0;
+  const ang = Math.atan2(y1 - y0, x1 - x0);
+  let hits = 0;
+  for (let i = S.fruits.length - 1; i >= 0; i--) {
+    const f = S.fruits[i];
+    if (f.sliced) continue;
+    if (segDist(f.x, f.y, x0, y0, x1, y1) > f.r * 0.98) continue;
+    hits += cut(f, ang, x0, y0, x1, y1);
+  }
+  return hits;
+}
+
+function cut(f, ang, x0, y0, x1, y1) {
+  f.sliced = true;
+  const idx = S.fruits.indexOf(f);
+  if (idx >= 0) S.fruits.splice(idx, 1);
+
+  if (f.k.bomb) { boom(f); return 1; }
+
+  sfxSlice();
+  S.cuts++;
+  S.combo++; S.comboT = 0.34;
+  S.bestCombo = Math.max(S.bestCombo, S.combo);
+  let gain = 1;
+  if (S.combo >= 2) {
+    gain += S.combo;                       /* combo bonus grows with the batch */
+    sfxCombo(S.combo);
+    pop(f.x, f.y - f.r, `COMBO x${S.combo}`, LIME, 1.25);
+  }
+  S.score += gain;
+  syncHud();
+
+  /* two halves fly apart perpendicular to the cut */
+  const nx = -Math.sin(ang), ny = Math.cos(ang);
+  const pushing = 240 * SC;
+  for (const side of [1, -1]) {
+    S.pieces.push({
+      x: f.x, y: f.y, r: f.r, glyph: f.k.glyph, c1: f.k.c1, c2: f.k.c2,
+      vx: f.vx * 0.55 + nx * pushing * side + rand(-40, 40),
+      vy: f.vy * 0.55 + ny * pushing * side - 90 * SC,
+      rot: ang + rand(-0.12, 0.12), vr: rand(-2.6, 2.6),
+      side, life: 1.6, alpha: 1,
+    });
+  }
+  juice(f.x, f.y, f.k.juice, 20);
+  return 1;
+}
+
+function boom(f) {
+  S.why = 'bomb';
+  S.phase = 'dying'; S.deathT = 0.55;
+  S.shake = 0.6; S.flash = 0.5;
+  sfxBomb();
+  juice(f.x, f.y, '#ff9f1c', 46);
+  juice(f.x, f.y, '#ff4d4d', 26);
+  pop(f.x, f.y - 40 * SC, 'BOM!', HOT, 1.5);
+  S.fruits.length = 0;
+}
+
+/* ---------------------------------------------------------------- particles */
+function juice(x, y, col, n) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2, s = rand(70, 520) * SC;
+    S.parts.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s - 120 * SC,
+                   r: rand(2, 6) * SC, col, life: rand(0.5, 1), g: 1 });
+  }
+}
+function pop(x, y, txt, col, size) {
+  S.pops.push({ x, y, txt, col, size: (size || 1) * SC, t: 1, vy: -70 * SC });
+}
+
+/* ---------------------------------------------------------------- game flow */
+function start() {
+  ac();
+  S.phase = 'play';
+  S.score = 0; S.lives = 3; S.cuts = 0; S.bestCombo = 0; S.combo = 0; S.comboT = 0;
+  S.fruits.length = 0; S.pieces.length = 0; S.parts.length = 0; S.pops.length = 0;
+  S.spawnT = 0.75; S.shake = 0; S.flash = 0; S.why = ''; S.hold = false;
+  sheetStart.classList.add('gone');
+  sheetOver.classList.add('gone');
+  syncHud();
+  toast('HIRIS!');
+}
+
+function gameOver(why) {
+  S.phase = 'over';
+  S.why = why || S.why || 'life';
+  const isBest = S.score > S.best;
+  if (isBest) { S.best = S.score; localStorage.setItem('potong.best', String(S.best)); }
+  /* textContent only: the score is a number we counted, never markup */
+  $('#finalscore').textContent = String(S.score);
+  $('#finalbest').textContent = isBest ? S.best + ' ★' : String(S.best);
+  $('#finalcuts').textContent = String(S.cuts);
+  $('#finalcombo').textContent = 'x' + S.bestCombo;
+  $('#overkill').textContent = why === 'bomb' ? 'KENA BOM 💣' : 'TAMAT';
+  sheetOver.classList.remove('gone');
+  sfxEnd();
+  syncHud();
+}
+
+function reset() {
+  S.phase = 'idle';
+  S.fruits.length = 0; S.pieces.length = 0; S.parts.length = 0; S.pops.length = 0;
+  S.score = 0; S.lives = 3; S.cuts = 0; S.combo = 0; S.bestCombo = 0;
+  sheetOver.classList.add('gone');
+  sheetStart.classList.remove('gone');
+  syncHud();
+}
+
+function syncHud() {
+  elScore.textContent = String(S.score);
+  elBest.textContent = 'REKOD ' + S.best;
+  elLives.textContent = '♥'.repeat(Math.max(0, S.lives)) || '—';
+}
+function toast(txt) { S.toast = txt; S.toastT = 1.1; }
+
+/* ---------------------------------------------------------------- update */
+function update(dt) {
+  const g = G * SC;
+
+  if (S.phase === 'dying') {
+    S.deathT -= dt;
+    if (S.deathT <= 0) gameOver(S.why);
+  }
+
+  if (S.phase === 'play') {
+    S.spawnT -= dt;
+    if (S.spawnT <= 0) { S.waveN++; spawnWave(); }
+    if (S.comboT > 0) { S.comboT -= dt; if (S.comboT <= 0) S.combo = 0; }
+  }
+
+  for (let i = S.fruits.length - 1; i >= 0; i--) {
+    const f = S.fruits[i];
+    if (!S.hold) {                       /* S.hold is the debug/Q&A hook */
+      f.vy += g * dt;
+      f.x += f.vx * dt; f.y += f.vy * dt;
+      f.rot += f.vr * dt;
+    }
+    /* out of play */
+    if (f.y - f.r > H + 60) {
+      S.fruits.splice(i, 1);
+      if (S.phase === 'play' && !f.k.bomb) {
+        S.lives--;
+        S.combo = 0;
+        S.shake = Math.max(S.shake, 0.18);
+        pop(clamp(f.x, 40, W - 40), H - 60, 'MISS', '#ff9f1c', 1);
+        tone('sawtooth', 220, 120, 0.18, 0.05);
+        syncHud();
+        if (S.lives <= 0) gameOver('life');
+      }
+    }
+  }
+
+  for (let i = S.pieces.length - 1; i >= 0; i--) {
+    const p = S.pieces[i];
+    p.vy += g * dt; p.x += p.vx * dt; p.y += p.vy * dt;
+    p.rot += p.vr * dt; p.life -= dt;
+    p.alpha = clamp(p.life / 0.5, 0, 1);
+    if (p.life <= 0 || p.y - p.r > H + 80) S.pieces.splice(i, 1);
+  }
+
+  for (let i = S.parts.length - 1; i >= 0; i--) {
+    const p = S.parts[i];
+    p.vy += 900 * SC * dt; p.x += p.vx * dt; p.y += p.vy * dt;
+    p.vx *= 0.985; p.life -= dt * 1.5;
+    if (p.life <= 0) S.parts.splice(i, 1);
+  }
+
+  for (let i = S.pops.length - 1; i >= 0; i--) {
+    const p = S.pops[i];
+    p.y += p.vy * dt; p.vy *= 0.94; p.t -= dt * 1.1;
+    if (p.t <= 0) S.pops.splice(i, 1);
+  }
+
+  S.shake = Math.max(0, S.shake - dt * 2.4);
+  S.flash = Math.max(0, S.flash - dt * 2.2);
+  if (S.toastT > 0) S.toastT -= dt;
+}
+
+/* ---------------------------------------------------------------- draw */
+function drawFruitBody(g, x, y, r, kind, rot, alpha) {
+  g.save();
+  g.globalAlpha = alpha == null ? 1 : alpha;
+  g.translate(x, y); g.rotate(rot);
+  const grd = g.createRadialGradient(-r * 0.32, -r * 0.36, r * 0.1, 0, 0, r * 1.05);
+  grd.addColorStop(0, kind.c2); grd.addColorStop(1, kind.c1);
+  g.fillStyle = grd;
+  g.beginPath(); g.arc(0, 0, r, 0, 7); g.fill();
+  g.strokeStyle = 'rgba(0,0,0,.32)'; g.lineWidth = Math.max(1.5, r * 0.05); g.stroke();
+  g.font = `${Math.round(r * 1.35)}px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif`;
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText(kind.glyph, 0, r * 0.05);
+  g.restore();
+}
+
+function drawFruit(g, f, t) {
+  if (f.k.bomb) {
+    const pulse = 0.5 + 0.5 * Math.sin(t / 120 + f.fuse);
+    g.save();
+    g.shadowColor = 'rgba(255,59,107,' + (0.45 + pulse * 0.45) + ')';
+    g.shadowBlur = 24 * SC + pulse * 16 * SC;
+    drawFruitBody(g, f.x, f.y, f.r, f.k, f.rot * 0.25, 1);
+    g.restore();
+    g.save();
+    g.strokeStyle = `rgba(255,59,107,${0.35 + pulse * 0.4})`;
+    g.lineWidth = 2.5;
+    g.beginPath(); g.arc(f.x, f.y, f.r + 6 * SC + pulse * 4 * SC, 0, 7); g.stroke();
+    g.restore();
+    return;
+  }
+  drawFruitBody(g, f.x, f.y, f.r, f.k, f.rot * 0.3, 1);
+}
+
+function drawPiece(g, p) {
+  g.save();
+  g.globalAlpha = p.alpha;
+  g.translate(p.x, p.y); g.rotate(p.rot);
+  g.beginPath();
+  g.rect(-p.r * 1.4, p.side > 0 ? 0 : -p.r * 1.4, p.r * 2.8, p.r * 1.4);
+  g.clip();
+  const grd = g.createRadialGradient(-p.r * 0.32, -p.r * 0.36, p.r * 0.1, 0, 0, p.r * 1.05);
+  grd.addColorStop(0, p.c2); grd.addColorStop(1, p.c1);
+  g.fillStyle = grd;
+  g.beginPath(); g.arc(0, 0, p.r, 0, 7); g.fill();
+  g.font = `${Math.round(p.r * 1.35)}px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif`;
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText(p.glyph, 0, p.r * 0.05);
+  g.restore();
+}
+
+function drawTrail(g) {
+  if (trail.length < 2) return;
+  const n = trail.length;
+  const last = trail[n - 1];
+  for (let i = 1; i < n; i++) {
+    const a = trail[i - 1], b = trail[i];
+    const k = i / (n - 1);                     /* 0 at tail, 1 at the tip */
+    const wid = (2 + 15 * k * k) * SC;
+    g.save();
+    g.lineCap = 'round';
+    g.strokeStyle = `rgba(200,255,46,${0.10 + 0.30 * k})`;
+    g.lineWidth = wid * 2.2;
+    g.shadowColor = 'rgba(200,255,46,.85)'; g.shadowBlur = 22 * SC;
+    g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.stroke();
+    g.strokeStyle = `rgba(255,255,255,${0.35 + 0.6 * k})`;
+    g.lineWidth = Math.max(1, wid * 0.45);
+    g.shadowBlur = 10 * SC;
+    g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.stroke();
+    g.restore();
+  }
+  g.save();
+  g.fillStyle = 'rgba(255,255,255,.9)';
+  g.shadowColor = LIME; g.shadowBlur = 18 * SC;
+  g.beginPath(); g.arc(last.x, last.y, 4 * SC, 0, 7); g.fill();
+  g.restore();
+}
+
+/* ---------------------------------------------------------------- loop */
+let frames = 0, dets = 0, found = 0, fpsT = 0, prevT = 0;
+
+function loop(now) {
+  requestAnimationFrame(loop);
+  if (!prevT) prevT = now;
+  let dt = (now - prevT) / 1000;
+  prevT = now;
+  dt = clamp(dt, 0, 0.05);
+  frames++;
+
+  const live = !!(modelReady && video && video.readyState >= 2);
+  const c = live ? cover(video.videoWidth, video.videoHeight) : { dx: 0, dy: 0, dw: W, dh: H };
+  let hand = null;
+
+  if (live && now - lastDetect > 33) {
+    lastDetect = now;
+    try {
+      const ts = Math.max(Math.round(now), lastTs + 1); lastTs = ts;
+      const res = lm.detectForVideo(video, ts);
+      dets++;
+      if (res.landmarks && res.landmarks.length) { hand = res.landmarks[0]; found++; }
+    } catch (e) { /* swallow transient wasm errors */ }
+  }
+
+  /* hand -> blade (index fingertip 8, smoothed by the sample-to-sample speed) */
+  if (hand) {
+    const tip = toScreen(hand[8], c);
+    feedBlade(tip.x, tip.y, now);
+    /* a swipe on the start screen launches the game */
+    if (S.phase === 'idle' && bladeSpeed > 700 * SC) start();
+  }
+  /* drop the trail when neither the hand nor the pointer has fed it recently -
+     keyed on bladeT, not on the hand, or the mouse trail is wiped before it draws */
+  if (now - bladeT > 240) bladeReset();
+
+  update(dt);
+
+  /* ---- paint */
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  if (S.shake > 0) {
+    const m = S.shake * 16 * SC;
+    ctx.translate(rand(-m, m), rand(-m, m));
+  }
+
+  /* background: dim mirrored camera so the hand reads as "in" the game */
+  ctx.fillStyle = '#07090c';
+  ctx.fillRect(-40, -40, W + 80, H + 80);
+  if (live) {
+    ctx.save();
+    ctx.globalAlpha = 0.30;
+    ctx.filter = 'blur(1.5px) saturate(.55) brightness(.75)';
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    ctx.translate(W, 0); ctx.scale(-1, 1);
+    ctx.drawImage(video, c.dx, c.dy, c.dw, c.dh);
+    ctx.restore();
+    ctx.save();
+    ctx.globalAlpha = 0.55;
+    const vg = ctx.createRadialGradient(W / 2, H * 0.48, Math.min(W, H) * 0.2, W / 2, H * 0.5, Math.max(W, H) * 0.75);
+    vg.addColorStop(0, 'rgba(7,9,12,0)'); vg.addColorStop(1, 'rgba(7,9,12,.92)');
+    ctx.fillStyle = vg; ctx.fillRect(0, 0, W, H);
+    ctx.restore();
+  } else {
+    /* no camera: a calm grid keeps the stage from reading as broken */
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255,255,255,.045)'; ctx.lineWidth = 1;
+    for (let x = 0; x < W; x += 64) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); }
+    for (let y = 0; y < H; y += 64) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
+    ctx.restore();
+  }
+
+  for (const p of S.pieces) drawPiece(ctx, p);
+  for (const f of S.fruits) drawFruit(ctx, f, now);
+
+  for (const p of S.parts) {
+    ctx.save();
+    ctx.globalAlpha = clamp(p.life, 0, 1);
+    ctx.fillStyle = p.col;
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, 7); ctx.fill();
+    ctx.restore();
+  }
+
+  drawTrail(ctx);
+
+  for (const p of S.pops) {
+    ctx.save();
+    ctx.globalAlpha = clamp(p.t, 0, 1);
+    ctx.fillStyle = p.col;
+    ctx.font = `900 ${Math.round(20 * p.size)}px system-ui,sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.shadowColor = 'rgba(0,0,0,.8)'; ctx.shadowBlur = 8;
+    ctx.fillText(p.txt, p.x, p.y);
+    ctx.restore();
+  }
+
+  if (S.toastT > 0) {
+    ctx.save();
+    ctx.globalAlpha = clamp(S.toastT * 1.4, 0, 1);
+    ctx.fillStyle = LIME;
+    ctx.font = `900 ${Math.round(46 * SC)}px system-ui,sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.shadowColor = 'rgba(200,255,46,.6)'; ctx.shadowBlur = 30;
+    ctx.fillText(S.toast, W / 2, H * 0.30);
+    ctx.restore();
+  }
+
+  if (S.flash > 0) {
+    ctx.fillStyle = `rgba(255,59,107,${S.flash * 0.45})`;
+    ctx.fillRect(0, 0, W, H);
+  }
+
+  /* fps counters */
+  if (!fpsT) fpsT = now;
+  if (now - fpsT > 1000) {
+    fps = Math.round(frames * 1000 / (now - fpsT));
+    detFps = Math.round(dets * 1000 / (now - fpsT));
+    foundPct = dets ? Math.round(found * 100 / dets) : 0;
+    frames = dets = found = 0; fpsT = now;
+  }
+  if (DIAG) {
+    elDiag.style.display = 'block';
+    /* numbers and enum strings only - no user input ever reaches this element */
+    elDiag.innerHTML =
+      `video ${video ? video.videoWidth : 0}x${video ? video.videoHeight : 0} dpr ${DPR}<br>` +
+      `raf ${fps}fps detect ${detFps}fps found ${foundPct}%<br>` +
+      `blade ${Math.round(bladeSpeed)}px/s min ${Math.round(MIN_SPEED_CAM * SC)}<br>` +
+      `fruits ${S.fruits.length} pieces ${S.pieces.length} phase ${S.phase}`;
+  }
+}
+requestAnimationFrame(loop);
+
+/* ---------------------------------------------------------------- pointer fallback */
+/* Always ship the tap/drag path: no camera, bad light, unsupported browser - the demo lives. */
+let pointerDown = false;
+function pos(e) {
+  const r = cvs.getBoundingClientRect();
+  return { x: (e.clientX - r.left), y: (e.clientY - r.top) };
+}
+cvs.addEventListener('pointerdown', e => {
+  ac();
+  if (S.phase === 'idle') start();
+  pointerDown = true;
+  bladeReset();
+  const p = pos(e);
+  feedBlade(p.x, p.y, performance.now(), MIN_SPEED_MOUSE * SC);
+  try { cvs.setPointerCapture(e.pointerId); } catch {}
+});
+cvs.addEventListener('pointermove', e => {
+  if (!pointerDown) return;
+  const p = pos(e);
+  feedBlade(p.x, p.y, performance.now(), MIN_SPEED_MOUSE * SC);
+});
+addEventListener('pointerup', () => { pointerDown = false; bladeReset(); });
+addEventListener('pointercancel', () => { pointerDown = false; bladeReset(); });
+
+addEventListener('keydown', e => {
+  if (e.code === 'Space' || e.code === 'Enter') {
+    e.preventDefault();
+    if (S.phase === 'idle' || S.phase === 'over') start();
+  }
+  if (e.key === 'm' || e.key === 'M') {
+    MUTE = !MUTE; localStorage.setItem('potong.mute', MUTE ? '1' : '0');
+    toast(MUTE ? 'SENYAP' : 'BUNYI ON');
+  }
+  if (e.key === 'r' || e.key === 'R') reset();
+});
+
+$('#go').addEventListener('click', () => start());
+$('#again').addEventListener('click', () => start());
+
+/* ---------------------------------------------------------------- boot */
+syncHud();
+elBest.textContent = 'REKOD ' + S.best;
+elLives.textContent = '♥♥♥';
+
+(async () => {
+  if (NOCAM) { pillCam(); return; }
+  try {
+    await initModel();
+  } catch (e) {
+    elCam.textContent = 'MODEL GAGAL'; elCam.className = 'pill';
+    return;
+  }
+  /* never block on the permission prompt: the start sheet is already usable */
+  initCam().catch(() => { elCam.textContent = 'GUNA MOUSE'; elCam.className = 'pill'; });
+})();
+
+/* ---------------------------------------------------------------- debug surface */
+window.__potong = {
+  state: () => ({
+    phase: S.phase, score: S.score, lives: S.lives, cuts: S.cuts,
+    combo: S.combo, bestCombo: S.bestCombo, best: S.best,
+    fruits: S.fruits.length, pieces: S.pieces.length, parts: S.parts.length,
+    pops: S.pops.length, trail: trail.length,
+    bladeSpeed: Math.round(bladeSpeed), minSpeed: Math.round(MIN_SPEED_CAM * SC),
+    camOK, modelReady, fps, detFps, foundPct, w: W, h: H,
+    fruitPos: S.fruits.map(f => [Math.round(f.x), Math.round(f.y), Math.round(f.r), f.k.bomb ? 'bomb' : 'fruit']),
+  }),
+  start,
+  reset,
+  spawn: (x, y, bomb) => {
+    const f = spawnFruit(bomb ? BOMB : null, x, y);
+    return [Math.round(f.x), Math.round(f.y), Math.round(f.r)];
+  },
+  /* hold a fruit still for a deterministic hit, then swipe through it */
+  freeze: () => { S.fruits.forEach(f => { f.vx = 0; f.vy = 0; }); },
+  hold: (v) => { S.hold = v !== false; return !!S.hold; },
+  swipe: (pts, stepMs, minSpeed) => {
+    const step = stepMs == null ? 16 : stepMs;
+    const gate = minSpeed == null ? 0 : minSpeed;
+    const t0 = performance.now();
+    let hits = 0;
+    bladeReset();
+    pts.forEach((p, i) => {
+      hits += feedBlade(p[0], p[1], t0 + i * step, gate);
+    });
+    return hits;
+  },
+  /* force the miss path without waiting for gravity */
+  dropAll: () => { S.fruits.forEach(f => { f.y = H + f.r + 200; }); },
+  clear: () => { S.fruits.length = 0; S.pieces.length = 0; S.parts.length = 0; S.pops.length = 0; },
+  debugCam: async () => {
+    const c = document.createElement('canvas'); c.width = 640; c.height = 480;
+    const g = c.getContext('2d'); let t = 0;
+    (function draw() {
+      t++;
+      g.fillStyle = '#101418'; g.fillRect(0, 0, 640, 480);
+      g.fillStyle = `hsl(${t % 360},60%,55%)`;
+      g.fillRect(240 + Math.sin(t / 20) * 120, 160, 160, 160);
+      requestAnimationFrame(draw);
+    })();
+    const st = c.captureStream(30);
+    const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getUserMedia = async () => st;
+    try { await initCam(); } finally { navigator.mediaDevices.getUserMedia = real; }
+    return { camOK, w: video.videoWidth, h: video.videoHeight, inDom: document.body.contains(video) };
+  },
+};
+</script>
+</body>
+</html>

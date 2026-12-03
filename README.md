@@ -115,10 +115,32 @@ hand open → reliably tracked.
 |---|---|
 | `server.py` | HTTPS relay + static server (8443, plain-HTTP redirect on 8080) |
 | `docs/index.html` | both pages in one file, `/p` = phone, `/l` = laptop |
+| `docs/potong.html` | **POTONG** — the air-slicing game, single page, no server |
 | `docs/vendor/` | MediaPipe wasm + hand_landmarker.task + qrcode.min.js (~20 MB) |
 | `cert.pem` / `key.pem` | self-signed cert with SAN for the LAN IP |
 | `allow-firewall.cmd` | one-time firewall rules (run as admin) |
 | `start.cmd` | normal launcher |
+
+## POTONG — the air-slicing game
+
+Same hand tracker, new toy: fruit is thrown up from the bottom, you slice it in the air with your
+index fingertip. Three lives, bombs from the 6th cut, combos for multi-fruit swipes.
+
+`https://hadimustaffa.github.io/airgrab/potong.html` (or `https://localhost:8443/potong.html`).
+Single file, laptop webcam only — no phone, no server, no build step.
+
+- **Slice**: the blade is landmark **8** (index tip) mapped through the same mirrored cover-fit as
+  the photo handoff, and it only cuts while the tip is moving faster than ~470 px/s (scaled by the
+  canvas), so a hand waving hello slices nothing. Collision is point-to-**segment**, not
+  point-to-circle, so a fast pass cannot tunnel through a fruit between two 30 fps frames.
+- **Speed**: ~30 detections/s for the blade, 60 fps for physics and paint. The trail is the last
+  200 ms of samples, drawn tapered, and it is dropped 240 ms after the last sample.
+- **Bombs**: instant game over, 550 ms of flash + shake first so it reads as your fault.
+- **Fallback**: press and drag with the mouse (or a finger on a touchscreen) cuts exactly the same
+  way at a lower speed gate — the game is playable with the camera denied or the room dark.
+- **Debug**: `?diag=1` overlays fps / detect fps / found% / blade speed; `?nocam=1` skips the camera.
+  Console: `__potong.state()`, `spawn(x, y, isBomb)`, `swipe([[x,y],...])`, `hold(true)` to freeze
+  physics for a deterministic hit, `dropAll()`, `clear()`, `reset()`.
 
 ## Troubleshooting
 
